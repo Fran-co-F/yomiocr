@@ -69,6 +69,7 @@ static struct {
 #define C_BOTON_ENCIMA 0x434b72ffu
 #define C_BOTON_OK_ENCIMA 0x3a6344ffu
 #define C_AVISO 0xe58a8affu
+#define C_INFO 0x8fd19effu
 
 /* ---------- estado ---------- */
 
@@ -78,7 +79,8 @@ static Fuente *fuente;
 static Ocr *ocr;             /* NULL mientras los modelos están descargados */
 static char ruta_det[PATH_MAX], ruta_rec[PATH_MAX], ruta_vrec[PATH_MAX]; /* ruta_vrec vacía: sin vertical */
 static int anki_on;
-static char anki_msg[512];   /* último error de Anki: se muestra arriba del popup */
+static char anki_msg[512];   /* último mensaje de Anki: se muestra arriba del popup */
+static int anki_msg_info;    /* 1: es un aviso ("ya la tenés"), no un error */
 
 enum { INACTIVO, ESCANEANDO, FIJO } estado;
 
@@ -197,7 +199,7 @@ static int componer_popup(void)
     if (estado == FIJO && anki_on && anki_msg[0]) { /* el error de Anki, arriba y a la vista */
         char t[600];
         snprintf(t, sizeof t, "Anki: %s", anki_msg);
-        y += componer(fuente, &glifos, t, (int)strlen(t), pl, C_AVISO, pad, y, w, 0, NULL) + 5 * E;
+        y += componer(fuente, &glifos, t, (int)strlen(t), pl, anki_msg_info ? C_INFO : C_AVISO, pad, y, w, 0, NULL) + 5 * E;
     }
     for (int i = scroll; i < nres && y < limite; i++) {
         Entrada en = dic_entrada(&dic, res[i].entrada);
@@ -533,21 +535,12 @@ static void recortar_oracion(int ini, int fin, int *desde, int *hasta)
     *hasta = offs[b];
 }
 
-/* Al soltar Shift: el popup queda fijo y pregunta a Anki qué palabras ya tenés. */
+/* Al soltar Shift: el popup queda fijo. A Anki no se le pregunta nada hasta que tocás un botón. */
 static void fijar(void)
 {
     estado = FIJO;
     encima = -1;
     anki_msg[0] = 0;
-    if (anki_on)
-        for (int i = 0; i < nres && i < 64; i++) {
-            int r = anki_existe(dic_entrada(&dic, res[i].entrada).termino, anki_msg, sizeof anki_msg);
-            if (r < 0) { /* Anki cerrado o mal configurado: avisar una vez y no insistir con el resto */
-                fprintf(stderr, "Anki: %s\n", anki_msg);
-                break;
-            }
-            anki_estado[i] = r ? A_EXISTE : A_NUEVA;
-        }
     mostrar(NULL);
 }
 
@@ -691,13 +684,26 @@ static void p_button(Sup *s, uint32_t b, int apretado)
     if (i < 0) return;
     int ent = botones[i].entrada, e = anki_estado[ent];
     if (e == A_ENVIANDO) return;
+    anki_msg_info = 0; /* lo que salga de este clic es error, salvo el "ya la tenés" */
     if (e == A_EXISTE || e == A_AGREGADA) {
         if (anki_ver(dic_entrada(&dic, res[ent].entrada).termino, anki_msg, sizeof anki_msg) == 0) anki_msg[0] = 0;
     } else {
-        anki_estado[ent] = A_ENVIANDO; /* que se vea que algo pasa: subir la imagen tarda */
-        mostrar(NULL);
-        wl_display_flush(wl_dpy());
-        agregar_a_anki(ent);
+        /* Antes de agregar, ¿ya la tenés? (salvo que se permitan repetidas) */
+        const char *term = dic_entrada(&dic, res[ent].entrada).termino;
+        int r = aj.duplicados ? 0 : anki_existe(term, anki_msg, sizeof anki_msg);
+        if (r < 0) {
+            anki_estado[ent] = A_ERROR;
+            fprintf(stderr, "Anki: %s\n", anki_msg);
+        } else if (r > 0) {
+            anki_estado[ent] = A_EXISTE;
+            snprintf(anki_msg, sizeof anki_msg, "ya tenés «%s»; tocá ✓ para verla", term);
+            anki_msg_info = 1;
+        } else {
+            anki_estado[ent] = A_ENVIANDO; /* que se vea que algo pasa: subir la imagen tarda */
+            mostrar(NULL);
+            wl_display_flush(wl_dpy());
+            agregar_a_anki(ent);
+        }
     }
     mostrar(NULL);
     actualizar_encima(s);
