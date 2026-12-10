@@ -106,11 +106,42 @@ static int hit_linea = -1, hit_car = -1; /* carácter bajo el mouse */
 static char texto_linea[OCR_MAX_CARS * 4 + 1];
 static int offs[OCR_MAX_CARS + 1];        /* offset en bytes de cada carácter dentro de texto_linea */
 
-static Resultado res[64];
-static int nres, scroll;
+/* Resultados de la búsqueda, y agrupados como en Yomitan: una palabra (término + lectura) con las
+ * entradas de todos los diccionarios que la traen. El popup, la rueda y Anki trabajan por grupo. */
+#define MAX_RES 256
+#define MAX_GRUPOS 64
+#define MAX_MIEMBROS 16
+static Resultado res[MAX_RES];
+static int nres;
+typedef struct {
+    int m[MAX_MIEMBROS]; /* índices en res[], en orden de prioridad */
+    int n;
+} Grupo;
+static Grupo grupos[MAX_GRUPOS];
+static int ngrupos, scroll;
 static Entrada entrada_de(int i) { return dic_entrada(&dics[res[i].dic], res[i].entrada); }
+static Entrada palabra(int g) { return entrada_de(grupos[g].m[0]); } /* término y lectura del grupo */
 enum { A_NADA, A_NUEVA, A_EXISTE, A_AGREGADA, A_ERROR, A_ENVIANDO };
-static int anki_estado[64];
+static int anki_estado[MAX_GRUPOS];
+
+/* res[] ya viene ordenado: cada resultado va al grupo de su término y lectura (o abre uno nuevo). */
+static void agrupar(void)
+{
+    ngrupos = 0;
+    for (int i = 0; i < nres; i++) {
+        Entrada e = entrada_de(i);
+        int g = 0;
+        for (; g < ngrupos; g++) {
+            Entrada p = palabra(g);
+            if (!strcmp(p.termino, e.termino) && !strcmp(p.lectura, e.lectura)) break;
+        }
+        if (g == ngrupos) {
+            if (ngrupos >= aj.max_resultados || ngrupos >= MAX_GRUPOS) continue;
+            grupos[ngrupos++].n = 0;
+        }
+        if (grupos[g].n < MAX_MIEMBROS) grupos[g].m[grupos[g].n++] = i;
+    }
+}
 
 static Sup popup;
 static int popup_vivo, popup_x, popup_y, popup_dentro;
@@ -209,6 +240,25 @@ static float seps[64]; /* y (en píxeles del buffer) de las líneas que separan 
 static int nseps;
 
 /* Compone el contenido en glifos y devuelve el alto lógico. */
+/* Copia s en o recortada con "…" para que entre en max píxeles a tamaño px. */
+static void recortar_a_ancho(const char *s, int px, float max, char *o, size_t cap)
+{
+    snprintf(o, cap, "%s", s);
+    for (;;) {
+        float a;
+        Glifos tmp = {0};
+        componer(fuente, &tmp, o, (int)strlen(o), px, 0, 0, 0, 0, 0, &a);
+        free(tmp.g);
+        size_t n = strlen(o);
+        if (a <= max || n <= 3) return;
+        size_t k = n;
+        if (n >= 3 && !strcmp(o + n - 3, "…")) k = n - 3; /* ya tenía "…": sacar un carácter más */
+        do k--; while (k && (o[k] & 0xC0) == 0x80);
+        if (k + 4 > cap) return;
+        memcpy(o + k, "…", 4); /* 3 bytes + el 0 */
+    }
+}
+
 static int componer_popup(void)
 {
     double e = popup.escala > 0 ? popup.escala : mon.escala;
@@ -229,9 +279,9 @@ static int componer_popup(void)
         y += componer(fuente, &glifos, t, (int)strlen(t), pl, anki_msg_info ? C_INFO : C_AVISO, pad, y, w, 0, NULL) +
              POP_AVISO_GAP * E;
     }
-    for (int i = scroll; i < nres && y < limite; i++) {
-        Entrada en = entrada_de(i);
-        if (i > scroll && nseps < 64) seps[nseps++] = y - POP_SEP_GAP * E; /* separador arriba de cada término menos el primero */
+    for (int i = scroll; i < ngrupos && y < limite; i++) {
+        Entrada en = palabra(i);
+        if (i > scroll && nseps < 64) seps[nseps++] = y - POP_SEP_GAP * E; /* separador arriba de cada palabra menos la primera */
         float alto_t = componer(fuente, &glifos, en.termino, (int)strlen(en.termino), pt, C_TITULO, pad, y, 0, 0, &a);
         if (en.lectura[0]) {
             char tmp[256];
@@ -257,26 +307,24 @@ static int componer_popup(void)
         }
         y += alto_t;
         char tmp[256];
-        proceso_legible(res[i].proceso, tmp, sizeof tmp);
-        /* con más de un diccionario: de cuál sale, y al lado la deconjugación */
-        float xp = pad, alto_p = 0;
-        if (ndics > 1) {
-            const char *dn = dnombre[res[i].dic];
-            float an;
-            alto_p = componer(fuente, &glifos, dn, (int)strlen(dn), pl, C_NOTA, pad, y, 0, 0, &an);
-            xp += an + 8 * E;
-        }
-        if (tmp[0]) {
-            float h = componer(fuente, &glifos, tmp, (int)strlen(tmp), pl, C_PROCESO, xp, y, w - (xp - pad), 0, NULL);
-            if (h > alto_p) alto_p = h;
-        }
-        y += alto_p;
-        for (const char *p = en.glosa; *p && y < limite;) {
-            const char *q = strchr(p, '\n');
-            int l = q ? (int)(q - p) : (int)strlen(p), nota = l > 3 && !strncmp(p, "   ", 3);
-            y += componer(fuente, &glifos, p, l, nota ? pl : pg, nota ? C_NOTA : C_GLOSA,
-                          nota ? pad + POP_NOTA_INDENT * E : pad, y, nota ? w - POP_NOTA_INDENT * E : w, 0, NULL);
-            p += l + (q ? 1 : 0);
+        proceso_legible(res[grupos[i].m[0]].proceso, tmp, sizeof tmp);
+        if (tmp[0]) y += componer(fuente, &glifos, tmp, (int)strlen(tmp), pl, C_PROCESO, pad, y, w, 0, NULL);
+        for (int k = 0; k < grupos[i].n && y < limite; k++) {
+            int r = grupos[i].m[k];
+            /* con más de un diccionario: de cuál sale cada bloque de definiciones */
+            if (ndics > 1 && (k == 0 || res[grupos[i].m[k - 1]].dic != res[r].dic)) {
+                char dn[96];
+                recortar_a_ancho(dnombre[res[r].dic], pl, w, dn, sizeof dn);
+                if (k) y += POP_SEP_GAP * E;
+                y += componer(fuente, &glifos, dn, (int)strlen(dn), pl, C_NOTA, pad, y, 0, 0, NULL);
+            }
+            for (const char *p = entrada_de(r).glosa; *p && y < limite;) {
+                const char *q = strchr(p, '\n');
+                int l = q ? (int)(q - p) : (int)strlen(p), nota = l > 3 && !strncmp(p, "   ", 3);
+                y += componer(fuente, &glifos, p, l, nota ? pl : pg, nota ? C_NOTA : C_GLOSA,
+                              nota ? pad + POP_NOTA_INDENT * E : pad, y, nota ? w - POP_NOTA_INDENT * E : w, 0, NULL);
+                p += l + (q ? 1 : 0);
+            }
         }
         y += POP_ENTRADA_GAP * E;
     }
@@ -564,17 +612,20 @@ static void seguir_mouse(int cx, int cy)
     offs[l->ncar] = k;
     texto_linea[k] = 0;
     if (!es_japones(l->car[ci].cp)) {
-        nres = 0;
+        nres = ngrupos = 0;
         ocultar();
         return;
     }
     double t = ms();
-    nres = buscar(dics, ndics, dc, texto_linea + offs[ci], res, aj.max_resultados);
-    if (cfg.verbose) fprintf(stderr, "búsqueda \"%s\": %.2f ms, %d resultados\n", texto_linea + offs[ci], ms() - t, nres);
+    nres = buscar(dics, ndics, dc, texto_linea + offs[ci], res, MAX_RES);
+    agrupar();
+    if (cfg.verbose)
+        fprintf(stderr, "búsqueda \"%s\": %.2f ms, %d resultados en %d palabras\n", texto_linea + offs[ci], ms() - t, nres,
+                ngrupos);
     scroll = 0;
     memset(anki_estado, 0, sizeof anki_estado);
     anki_msg[0] = 0;
-    if (nres || !ndics) mostrar(&l->car[ci]); /* sin diccionarios: el popup lo avisa */
+    if (ngrupos || !ndics) mostrar(&l->car[ci]); /* sin diccionarios: el popup lo avisa */
     else ocultar();
 }
 
@@ -617,17 +668,17 @@ static void fijar(void)
     /* Mostrar el borde fijo y los botones de inmediato, sin esperar a que AnkiConnect conteste. Hasta
      * que conteste, todas cuentan como nuevas (no el estado que dejó el popup anterior); al tocar
      * «＋ Anki» se vuelve a preguntar si existe antes de agregar. */
-    for (int i = 0; i < 64; i++) anki_estado[i] = A_NUEVA;
+    for (int i = 0; i < MAX_GRUPOS; i++) anki_estado[i] = A_NUEVA;
     mostrar(NULL);
     wl_display_flush(wl_dpy());
     if (anki_on) {
         char ya[400] = "";
         size_t k = 0;
         const char *terms[64], *lects[64];
-        int existe[64], n = nres < 64 ? nres : 64;
+        int existe[64], n = ngrupos;
         for (int i = 0; i < n; i++) {
-            terms[i] = entrada_de(i).termino;
-            lects[i] = entrada_de(i).lectura;
+            terms[i] = palabra(i).termino;
+            lects[i] = palabra(i).lectura;
         }
         double t = ms();
         if (anki_existen(terms, lects, n, existe, anki_msg, sizeof anki_msg)) { /* Anki cerrado o mal configurado */
@@ -676,31 +727,94 @@ static void html_escapar(const char *s, size_t n, char *o, size_t cap)
     o[k] = 0;
 }
 
-static void agregar_a_anki(int i)
+/* Texto que crece (el significado de una palabra con varios diccionarios monolingües es largo). */
+typedef struct {
+    char *s;
+    size_t n, cap;
+} Texto;
+
+static void texto_agregar(Texto *t, const char *s, size_t n)
 {
-    Entrada en = entrada_de(i);
-    /* Significado: una <li> por acepción, sin el número (la lista ya numera). */
-    char sig[8192] = "<ol>", esc[2048];
-    size_t k = strlen(sig);
-    for (const char *p = en.glosa; *p;) {
+    if (t->n + n + 1 > t->cap) {
+        size_t c = t->cap ? t->cap : 4096;
+        while (t->n + n + 1 > c) c *= 2;
+        char *x = realloc(t->s, c);
+        if (!x) return; /* sin memoria: queda lo que había */
+        t->s = x;
+        t->cap = c;
+    }
+    memcpy(t->s + t->n, s, n);
+    t->n += n;
+    t->s[t->n] = 0;
+}
+static void texto_poner(Texto *t, const char *s) { texto_agregar(t, s, strlen(s)); }
+
+/* ¿La línea empieza con el número de acepción del importador ("① ", "· ")? Devuelve sus bytes. */
+static int numero_acepcion(const char *p, size_t l)
+{
+    int n;
+    uint32_t c0 = utf8_dec(p, &n);
+    return ((c0 >= 0x2460 && c0 <= 0x2473) || c0 == 0xB7) && (size_t)(n + 1) <= l && p[n] == ' ' ? n + 1 : 0;
+}
+
+/*
+ * Las definiciones de una entrada en HTML: las acepciones numeradas como <ol><li> (sin el número:
+ * la lista ya numera), y el texto libre de los monolingües como párrafo con <br> (no un <li> por
+ * renglón). Un renglón sin número después de una acepción sigue esa acepción.
+ */
+static void glosa_html(Texto *t, const char *glosa)
+{
+    char esc[4096];
+    int numeradas = 0, en_lista = 0, abierto = 0; /* abierto: hay un <li> o <div> sin cerrar */
+    for (const char *p = glosa; *p;) {
         const char *q = strchr(p, '\n');
         size_t l = q ? (size_t)(q - p) : strlen(p);
-        if (strncmp(p, "   ", 3)) {
-            const char *t = p;
-            int n;
-            uint32_t c0 = utf8_dec(t, &n);
-            if (((c0 >= 0x2460 && c0 <= 0x2473) || c0 == 0xB7) && (size_t)(n + 1) <= l && t[n] == ' ')
-                t += n + 1; /* ① ... ⑳, · */
-            html_escapar(t, l - (size_t)(t - p), esc, sizeof esc);
-            if (k + sizeof "</ol>" < sizeof sig) {
-                size_t disp = sizeof sig - k - sizeof "</ol>" + 1;
-                int w = snprintf(sig + k, disp, "<li>%s</li>", esc);
-                if (w > 0) k += (size_t)w < disp ? (size_t)w : disp - 1;
+        numeradas += numero_acepcion(p, l) > 0;
+        p += l + (q ? 1 : 0);
+    }
+    if (numeradas) {
+        texto_poner(t, "<ol>");
+        en_lista = 1;
+    }
+    for (const char *p = glosa; *p;) {
+        const char *q = strchr(p, '\n');
+        size_t l = q ? (size_t)(q - p) : strlen(p);
+        if (strncmp(p, "   ", 3)) { /* las notas (※) no van a Anki */
+            int nb = numero_acepcion(p, l);
+            html_escapar(p + nb, l - (size_t)nb, esc, sizeof esc);
+            if (nb || (numeradas && !abierto) || (!numeradas && !abierto)) {
+                if (abierto) texto_poner(t, en_lista ? "</li>" : "</div>");
+                texto_poner(t, en_lista ? "<li>" : "<div>");
+                abierto = 1;
+            } else {
+                texto_poner(t, "<br>");
             }
+            texto_poner(t, esc);
         }
         p += l + (q ? 1 : 0);
     }
-    snprintf(sig + k, sizeof sig - k, "</ol>");
+    if (abierto) texto_poner(t, en_lista ? "</li>" : "</div>");
+    if (en_lista) texto_poner(t, "</ol>");
+}
+
+static void agregar_a_anki(int g)
+{
+    Entrada en = palabra(g);
+    int i = grupos[g].m[0]; /* para la oración: lo que cubre la coincidencia */
+    /* Significado: las definiciones de todos los diccionarios que traen la palabra, cada bloque con
+     * el nombre de su diccionario (como Yomitan) si hay más de uno activo. */
+    Texto sig = {0};
+    for (int k = 0; k < grupos[g].n; k++) {
+        int r = grupos[g].m[k];
+        if (ndics > 1 && (k == 0 || res[grupos[g].m[k - 1]].dic != res[r].dic)) {
+            char esc[256];
+            html_escapar(dnombre[res[r].dic], strlen(dnombre[res[r].dic]), esc, sizeof esc);
+            texto_poner(&sig, "<div><i>(");
+            texto_poner(&sig, esc);
+            texto_poner(&sig, ")</i></div>");
+        }
+        glosa_html(&sig, entrada_de(r).glosa);
+    }
     /* Oración: la línea con la parte encontrada en negrita, sin la basura latina de los costados
      * (subtítulos en romaji/traducción que el OCR pega al japonés). */
     char antes[1024], medio[512], despues[1024], oracion[3000];
@@ -725,16 +839,17 @@ static void agregar_a_anki(int i)
                        captura.rgb + ((size_t)y * (size_t)captura.w + (size_t)x0) * 3, (size_t)par.w * 3);
     }
     const Imagen *entera = !pantalla_es_captura && pantalla.rgb ? &pantalla : captura.rgb ? &captura : NULL;
-    NotaAnki nota = {en.termino, en.lectura, sig, oracion, entera, par.rgb ? &par : NULL};
+    NotaAnki nota = {en.termino, en.lectura, sig.s ? sig.s : "", oracion, entera, par.rgb ? &par : NULL};
     char err[512] = "";
     long long id = anki_agregar(&nota, err, sizeof err);
     free(par.rgb);
+    free(sig.s);
     if (id > 0) {
-        anki_estado[i] = A_AGREGADA;
+        anki_estado[g] = A_AGREGADA;
         anki_msg[0] = 0;
         fprintf(stderr, "Anki: agregada %s (nota %lld)\n", en.termino, id);
     } else {
-        anki_estado[i] = A_ERROR;
+        anki_estado[g] = A_ERROR;
         snprintf(anki_msg, sizeof anki_msg, "%s", err[0] ? err : "falló sin motivo (avisame)");
         fprintf(stderr, "Anki: %s\n", anki_msg);
     }
@@ -796,13 +911,12 @@ static void p_button(Sup *s, uint32_t b, int apretado)
     if (e == A_ENVIANDO) return;
     anki_msg_info = 0; /* lo que salga de este clic es error, salvo el "ya la tenés" */
     if (e == A_EXISTE || e == A_AGREGADA) {
-        if (anki_ver(entrada_de(ent).termino, entrada_de(ent).lectura, anki_msg,
-                     sizeof anki_msg) == 0)
+        if (anki_ver(palabra(ent).termino, palabra(ent).lectura, anki_msg, sizeof anki_msg) == 0)
             anki_msg[0] = 0;
     } else {
         /* Antes de agregar, ¿ya la tenés? (salvo que se permitan repetidas) */
-        const char *term = entrada_de(ent).termino;
-        int r = aj.duplicados ? 0 : anki_existe(term, entrada_de(ent).lectura, anki_msg, sizeof anki_msg);
+        const char *term = palabra(ent).termino;
+        int r = aj.duplicados ? 0 : anki_existe(term, palabra(ent).lectura, anki_msg, sizeof anki_msg);
         if (r < 0) {
             anki_estado[ent] = A_ERROR;
             fprintf(stderr, "Anki: %s\n", anki_msg);
@@ -827,7 +941,7 @@ static void p_axis(Sup *s, double v)
     int ant = scroll;
     scroll += acum_rueda > 0 ? 1 : -1;
     acum_rueda = 0;
-    if (scroll > nres - 1) scroll = nres - 1;
+    if (scroll > ngrupos - 1) scroll = ngrupos - 1;
     if (scroll < 0) scroll = 0;
     if (scroll != ant) {
         encima = -1;
@@ -1080,7 +1194,7 @@ int main(int argc, char **argv)
             if ((ajustes_cargar() | tema_cargar()) && popup_vivo) ocultar();
             if (!dic_fijo && dics_version() != dics_ver) { /* se cambió la lista en la configuración */
                 if (popup_vivo) ocultar();
-                nres = 0;
+                nres = ngrupos = 0;
                 cargar_diccionarios();
             }
             anki_on = aj.anki;

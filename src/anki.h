@@ -11,7 +11,7 @@
 
 typedef struct {
     const char *termino, *lectura;
-    const char *significado_html; /* <ol><li>...</li></ol> */
+    const char *significado_html; /* las definiciones de cada diccionario, en HTML */
     const char *oracion_html;     /* con la palabra en <b> */
     const Imagen *captura;        /* pantalla completa (o NULL) */
     const Imagen *parrafo;        /* recorte de la línea (o NULL) */

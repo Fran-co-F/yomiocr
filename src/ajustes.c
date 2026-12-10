@@ -325,6 +325,14 @@ static int activos(void)
     return n;
 }
 
+/* Índice en dl del n-ésimo diccionario activo (0 si no hay tantos). */
+static int activo_n(int n)
+{
+    for (int i = 0; i < ndl; i++)
+        if (dl[i].activo && n-- == 0) return i;
+    return 0;
+}
+
 /* Nombre de archivo para el índice: el del .zip con solo letras, números, - y _ ("[Bilingual]
  * Jitendex (Recommended).zip" -> "Bilingual_Jitendex_Recommended.ydx"), sin pisar otro. */
 static int ruta_destino(const char *zip, char *o, size_t cap)
@@ -606,28 +614,27 @@ static void componer_vista(void)
         if (nrects < 32) rects[nrects++] = (Rect){bx, by, bw, bh, POP_RADIO_BTN, ej[i].ok ? tema.boton_ok : tema.boton};
         texto(bt, pl, tema.boton_txt, bx + POP_BTN_PAD_X, by + (bh - (float)pl * 1.45f) / 2, 0);
         y += alto_t;
-        /* con más de un diccionario activo, el popup dice de cuál sale cada entrada */
-        float xp = x0 + pad, alto_p = 0;
-        if (activos() > 1 && y < ytope) {
-            char dn[64];
-            int k = -1, n = 0;
-            for (int j = 0; j < ndl && k < 0; j++)
-                if (dl[j].activo && n++ == i) k = j;
-            if (k < 0) k = 0;
-            dics_nombre_corto(dl[k].nombre, dn, sizeof dn);
-            alto_p = texto(dn, pl, tema.nota, xp, y, 0);
-            xp += ancho_texto(dn, pl) + 8;
-        }
-        if (ej[i].p[0] && y < ytope) {
-            float h = texto(ej[i].p, pl, tema.proceso, xp, y, w - pad - (xp - x0));
-            if (h > alto_p) alto_p = h;
-        }
-        y += alto_p;
-        for (int k = 0; k < 3 && ej[i].g[k] && y < ytope; k++) {
-            int nota = !strncmp(ej[i].g[k], "   ", 3);
-            float ind = nota ? POP_NOTA_INDENT : 0;
-            y += texto(ej[i].g[k] + (nota ? 3 : 0), nota ? pl : pg, nota ? tema.nota : tema.glosa, x0 + pad + ind, y,
-                       w - 2 * pad - ind);
+        if (ej[i].p[0] && y < ytope) y += texto(ej[i].p, pl, tema.proceso, x0 + pad, y, w - 2 * pad);
+        /* con más de un diccionario activo, cada bloque de definiciones dice de cuál sale (como en el
+         * popup): el primer ejemplo muestra dos diccionarios, el segundo uno */
+        int bloques = activos() > 1 ? (i == 0 ? 2 : 1) : 1;
+        for (int b = 0; b < bloques && y < ytope; b++) {
+            if (activos() > 1) {
+                char dn[64];
+                dics_nombre_corto(dl[activo_n(b)].nombre, dn, sizeof dn);
+                if (b) y += POP_SEP_GAP;
+                y += texto(dn, pl, tema.nota, x0 + pad, y, w - 2 * pad);
+            }
+            if (b == 1) { /* el segundo diccionario: un ejemplo monolingüe */
+                y += texto("ネコ科の哺乳類。古くから人家で飼われる。", pg, tema.glosa, x0 + pad, y, w - 2 * pad);
+                continue;
+            }
+            for (int k = 0; k < 3 && ej[i].g[k] && y < ytope; k++) {
+                int nota = !strncmp(ej[i].g[k], "   ", 3);
+                float ind = nota ? POP_NOTA_INDENT : 0;
+                y += texto(ej[i].g[k] + (nota ? 3 : 0), nota ? pl : pg, nota ? tema.nota : tema.glosa, x0 + pad + ind, y,
+                           w - 2 * pad - ind);
+            }
         }
         y += POP_ENTRADA_GAP;
     }

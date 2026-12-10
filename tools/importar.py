@@ -42,7 +42,8 @@ def texto(n):
         if n.get("tag") in ("rt", "rp", "img"):
             return ""
         t = texto(n.get("content"))
-        return t + " " if n.get("tag") in ("div", "li", "tr", "br") else t
+        # bloques: salto de línea (los glosarios de Jitendex lo vuelven a juntar en una sola línea)
+        return t + "\n" if n.get("tag") in ("div", "li", "tr", "br", "p", "ol", "ul", "table", "details") else t
     return ""
 
 
@@ -67,31 +68,35 @@ def acepciones(defs):
         if tipo == "glossary":
             c = n.get("content")
             items = c if isinstance(c, list) else [c]
-            glosas = [re.sub(r"\s+", " ", texto(i)).strip() for i in items]
+            glosas = [re.sub(r"\s+", " ", texto(i)).strip() for i in items]  # una acepción, una línea
             glosas = [g for g in glosas if g]
             if glosas:
                 lineas.append((list(pendientes), "; ".join(glosas)))
                 pendientes.clear()
             return
         if tipo in ("sense-note", "info-gloss", "lang-source"):
-            t = re.sub(r"\s+", " ", texto(n)).strip()
+            t = re.sub(r"\s+", " ", texto(n)).strip()  # nota: una línea
             if t and lineas:
                 notas.append((len(lineas) - 1, t))
             return
         visitar(n.get("content"))
 
+    def renglones(t):
+        """Texto libre (monolingües): un renglón por línea, sin espacios en los bordes ni vacíos."""
+        return "\n".join(r for r in (re.sub(r"[ \t]+", " ", x).strip() for x in t.split("\n")) if r)
+
     for d in defs:
         if isinstance(d, str):
-            if d.strip():
-                lineas.append(([], d.strip()))
+            if renglones(d):
+                lineas.append(([], renglones(d)))
         elif isinstance(d, dict):
-            if d.get("type") == "text" and d.get("text", "").strip():
-                lineas.append(([], d["text"].strip()))
+            if d.get("type") == "text" and renglones(d.get("text") or ""):
+                lineas.append(([], renglones(d["text"])))
             elif d.get("type") == "structured-content":
                 antes = len(lineas)
                 visitar(d.get("content"))
                 if len(lineas) == antes:  # diccionario sin marcas de "glossary"
-                    t = re.sub(r"\s+", " ", texto(d.get("content"))).strip()
+                    t = renglones(texto(d.get("content")))
                     if t:
                         lineas.append(([], t))
 
@@ -99,6 +104,7 @@ def acepciones(defs):
     for i, (cods, g) in enumerate(lineas):
         num = CIRCULOS[i] if len(lineas) > 1 and i < len(CIRCULOS) else ("·" if len(lineas) > 1 else "")
         pre = "(" + ",".join(cods) + ") " if cods else ""
+        # el número va en el primer renglón; los demás (texto libre de varios renglones) van tal cual
         salida.append((num + " " if num else "") + pre + g)
         for (j, t) in notas:
             if j == i:
