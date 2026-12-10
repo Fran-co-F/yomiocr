@@ -4,6 +4,7 @@
 
 #include "portal.h"
 
+#include <ctype.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,20 +14,24 @@
 
 static sd_bus *bus;
 static sd_bus_slot *espera; /* la señal Response del pedido en curso */
+static sd_bus_slot *caida;  /* el portal se va del bus (se cerró o se colgó) */
 static void (*avisar)(const char *ruta, const char *err);
+static int al_caerse(sd_bus_message *m, void *d, sd_bus_error *e);
 
 /* "file:///home/x/Mis%20cosas/a.zip" -> "/home/x/Mis cosas/a.zip" */
 static int uri_a_ruta(const char *uri, char *o, size_t cap)
 {
     if (strncmp(uri, "file://", 7)) return -1;
     const char *p = uri + 7;
+    if (!strncmp(p, "localhost/", 10)) p += 9; /* file://localhost/ruta */
+    if (*p != '/') return -1;                  /* file://otra-máquina/... no es local */
     size_t k = 0;
     while (*p && k + 1 < cap) {
-        if (p[0] == '%' && p[1] && p[2]) {
+        if (p[0] == '%') {
+            if (!isxdigit((unsigned char)p[1]) || !isxdigit((unsigned char)p[2])) return -1;
             char h[3] = {p[1], p[2], 0};
-            char *fin;
-            long v = strtol(h, &fin, 16);
-            if (*fin || v <= 0) return -1;
+            long v = strtol(h, NULL, 16);
+            if (v <= 0) return -1;
             o[k++] = (char)v;
             p += 3;
         } else {
@@ -134,6 +139,9 @@ int portal_abrir(const char *titulo, const char *filtro, const char *patron,
     if (r >= 0) r = sd_bus_message_close_container(m);
     if (r >= 0) r = sd_bus_message_close_container(m);
     if (r >= 0) r = sd_bus_call_async(bus, NULL, m, al_pedir, NULL, 0);
+    if (r >= 0 && !caida)
+        sd_bus_match_signal(bus, &caida, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                            "NameOwnerChanged", al_caerse, NULL); /* si falla, solo se pierde este aviso */
     sd_bus_message_unref(m);
     if (r < 0) {
         espera = sd_bus_slot_unref(espera);
@@ -142,6 +150,22 @@ int portal_abrir(const char *titulo, const char *filtro, const char *patron,
     }
     avisar = listo;
     sd_bus_flush(bus);
+    return 0;
+}
+
+/* NameOwnerChanged(nombre, viejo, nuevo) del portal: si el nuevo dueño es "", se cayó. */
+static int al_caerse(sd_bus_message *m, void *d, sd_bus_error *e)
+{
+    (void)d;
+    (void)e;
+    const char *nombre, *viejo, *nuevo;
+    if (sd_bus_message_read(m, "sss", &nombre, &viejo, &nuevo) < 0 || strcmp(nombre, "org.freedesktop.portal.Desktop") ||
+        nuevo[0] || !avisar)
+        return 0;
+    void (*cb)(const char *, const char *) = avisar;
+    espera = sd_bus_slot_unref(espera);
+    avisar = NULL;
+    cb(NULL, "el selector de archivos se cerró sin contestar");
     return 0;
 }
 
@@ -155,13 +179,21 @@ short portal_eventos(void)
 
 void portal_procesar(void)
 {
-    while (bus && sd_bus_process(bus, NULL) > 0) {
+    int r;
+    while (bus && (r = sd_bus_process(bus, NULL)) > 0) {
+    }
+    if (bus && r < 0 && avisar) { /* se cortó la conexión con el bus */
+        void (*cb)(const char *, const char *) = avisar;
+        avisar = NULL;
+        portal_cerrar();
+        cb(NULL, "se cortó la conexión con el bus de la sesión");
     }
 }
 
 void portal_cerrar(void)
 {
     espera = sd_bus_slot_unref(espera);
+    caida = sd_bus_slot_unref(caida);
     avisar = NULL;
     bus = sd_bus_flush_close_unref(bus);
 }

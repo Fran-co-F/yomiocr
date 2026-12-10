@@ -327,8 +327,10 @@ static int activos(void)
 
 /* Nombre de archivo para el índice: el del .zip con solo letras, números, - y _ ("[Bilingual]
  * Jitendex (Recommended).zip" -> "Bilingual_Jitendex_Recommended.ydx"), sin pisar otro. */
-static void ruta_destino(const char *zip, char *o, size_t cap)
+static int ruta_destino(const char *zip, char *o, size_t cap)
 {
+    const char *c = dics_carpeta();
+    if (!c) return -1;
     char tmp[PATH_MAX], base[128];
     snprintf(tmp, sizeof tmp, "%s", zip);
     const char *b = basename(tmp);
@@ -343,8 +345,9 @@ static void ruta_destino(const char *zip, char *o, size_t cap)
     while (k && base[k - 1] == '_') k--;
     base[k] = 0;
     if (!k) snprintf(base, sizeof base, "diccionario");
-    snprintf(o, cap, "%s/%s.ydx", dics_carpeta(), base);
-    for (int n = 2; !access(o, F_OK) && n < 100; n++) snprintf(o, cap, "%s/%s-%d.ydx", dics_carpeta(), base, n);
+    snprintf(o, cap, "%s/%s.ydx", c, base);
+    for (int n = 2; !access(o, F_OK) && n < 100; n++) snprintf(o, cap, "%s/%s-%d.ydx", c, base, n);
+    return 0;
 }
 
 static void importar(const char *zip)
@@ -416,8 +419,7 @@ static void fin_importacion(void)
     int ok = WIFEXITED(st) && WEXITSTATUS(st) == 0 && !access(imp_tmp, R_OK);
     char dest[PATH_MAX];
     if (ok) {
-        ruta_destino(imp_zip, dest, sizeof dest);
-        ok = !rename(imp_tmp, dest);
+        ok = !ruta_destino(imp_zip, dest, sizeof dest) && !rename(imp_tmp, dest);
     }
     if (!ok) {
         unlink(imp_tmp);
@@ -426,7 +428,18 @@ static void fin_importacion(void)
         dic_bien = 0;
         return;
     }
-    if (!titulo[0]) snprintf(titulo, sizeof titulo, "%s", basename(dest));
+    if (!titulo[0]) {
+        char copia[PATH_MAX]; /* basename() de libgen puede modificar lo que recibe */
+        snprintf(copia, sizeof copia, "%s", dest);
+        snprintf(titulo, sizeof titulo, "%s", basename(copia));
+    }
+    recargar_dics(); /* la lista pudo cambiar mientras importaba */
+    if (ndl >= MAX_DICS) {
+        unlink(dest);
+        snprintf(estado_dic, sizeof estado_dic, "ya hay %d diccionarios: borrá alguno antes", MAX_DICS);
+        dic_bien = 0;
+        return;
+    }
     DicInfo *d = &dl[ndl++];
     snprintf(d->nombre, sizeof d->nombre, "%s", titulo);
     snprintf(d->ruta, sizeof d->ruta, "%s", dest);
@@ -462,6 +475,7 @@ static void cancelar_importacion(void)
 
 static Sup ven;
 static void refrescar(Sup *s);
+static void actualizar_encima(void);
 
 /* Respuesta del selector de archivos. */
 static void al_elegir(const char *ruta, const char *err)
@@ -472,6 +486,7 @@ static void al_elegir(const char *ruta, const char *err)
         dic_bien = 0;
     }
     refrescar(&ven);
+    actualizar_encima();
 }
 
 static void mover_dic(int i, int paso)
@@ -1112,13 +1127,17 @@ int ajustes_ventana(const char *patron_fuente)
         portal_procesar();
         while (wl_display_prepare_read(d) != 0)
             if (wl_display_dispatch_pending(d) < 0) goto fin;
-        if (wl_display_flush(d) < 0 && errno != EAGAIN) {
-            wl_display_cancel_read(d);
-            break;
+        short ev_wl = POLLIN;
+        if (wl_display_flush(d) < 0) {
+            if (errno != EAGAIN) {
+                wl_display_cancel_read(d);
+                break;
+            }
+            ev_wl |= POLLOUT; /* socket lleno: despertar cuando se pueda seguir mandando */
         }
-        struct pollfd pf[3] = {{wl_display_get_fd(d), POLLIN, 0}, {imp_fd, POLLIN, 0}, {portal_fd(), portal_eventos(), 0}};
+        struct pollfd pf[3] = {{wl_display_get_fd(d), ev_wl, 0}, {imp_fd, POLLIN, 0}, {portal_fd(), portal_eventos(), 0}};
         int r = poll(pf, 3, imp_pid > 0 ? 1000 : -1); /* importando: refrescar el contador cada 1 s */
-        if (r > 0 && (pf[0].revents & (POLLIN | POLLERR | POLLHUP))) {
+        if (r > 0 && (pf[0].revents & (POLLIN | POLLERR | POLLHUP | POLLOUT))) {
             if (wl_display_read_events(d) < 0) break;
         } else {
             wl_display_cancel_read(d);
@@ -1126,7 +1145,14 @@ int ajustes_ventana(const char *patron_fuente)
         if (wl_display_dispatch_pending(d) < 0) break;
         if (r > 0 && pf[1].revents) leer_importacion();
         if (r > 0 && pf[2].revents) portal_procesar();
-        if (imp_pid > 0 || (r > 0 && pf[1].revents)) refrescar(&ven);
+        /* importando: el contador se redibuja una vez por segundo, no con cada movimiento del mouse */
+        static time_t ult;
+        int datos = r > 0 && pf[1].revents;
+        if (datos || (imp_pid > 0 && time(NULL) != ult)) {
+            ult = time(NULL);
+            refrescar(&ven);
+            actualizar_encima(); /* puede haber aparecido una fila nueva bajo el mouse */
+        }
     }
 fin:
     cancelar_importacion();

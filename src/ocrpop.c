@@ -218,6 +218,11 @@ static int componer_popup(void)
     glifos.n = 0;
     nbotones = 0;
     nseps = 0;
+    if (!ndics) { /* si no, Shift no mostraría nada y no se entendería por qué */
+        const char *t = "No hay diccionarios activos: agregá uno en la configuración (clic en el ícono de la bandeja).";
+        y += componer(fuente, &glifos, t, (int)strlen(t), pl, C_AVISO, pad, y, w, 0, NULL);
+        return (int)(y / E) + (int)POP_PIE_EXTRA + 6;
+    }
     if (estado == FIJO && anki_on && anki_msg[0]) { /* el error de Anki, arriba y a la vista */
         char t[600];
         snprintf(t, sizeof t, "Anki: %s", anki_msg);
@@ -569,7 +574,7 @@ static void seguir_mouse(int cx, int cy)
     scroll = 0;
     memset(anki_estado, 0, sizeof anki_estado);
     anki_msg[0] = 0;
-    if (nres) mostrar(&l->car[ci]);
+    if (nres || !ndics) mostrar(&l->car[ci]); /* sin diccionarios: el popup lo avisa */
     else ocultar();
 }
 

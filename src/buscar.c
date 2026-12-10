@@ -43,9 +43,16 @@ static int cmp(const void *a, const void *b)
     return (y->puntaje > x->puntaje) - (y->puntaje < x->puntaje);
 }
 
-int buscar(const Dic *ds, int nd, const Deconj *dc, const char *texto, Resultado *out, int max)
+#define MAX_CAND 512
+
+int buscar(const Dic *ds, int nd, const Deconj *dc, const char *texto, Resultado *res, int max)
 {
     static Forma formas[MAX_FORMAS];
+    /* Primero todos los candidatos de todos los diccionarios y recién después se ordena y recorta:
+     * si se cortara en max sobre la marcha, un diccionario con muchas acepciones (かける, こと...)
+     * llenaría todo y los siguientes ni se consultarían. */
+    static Resultado out[MAX_CAND];
+    const int tope = MAX_CAND;
     int fin[MAX_CHARS + 1], nch = 0, b = 0;
     /* Cortes en límites de carácter; se corta en saltos de línea y signos que no forman palabra. */
     while (texto[b] && nch < MAX_CHARS) {
@@ -58,24 +65,24 @@ int buscar(const Dic *ds, int nd, const Deconj *dc, const char *texto, Resultado
     }
     int total = 0;
     char sub[DC_TEXTO], hira[DC_TEXTO * 2];
-    for (int k = nch; k >= 1 && total < max; k--) {
+    for (int k = nch; k >= 1 && total < tope; k--) {
         if (fin[k] >= DC_TEXTO) continue;
         memcpy(sub, texto, (size_t)fin[k]);
         sub[fin[k]] = 0;
         int nf = deconjugar(dc, sub, formas, MAX_FORMAS);
-        for (int i = 0; i < nf && total < max; i++) {
+        for (int i = 0; i < nf && total < tope; i++) {
             const Forma *f = &formas[i];
-            for (int var = 0; var < 2 && total < max; var++) {
+            for (int var = 0; var < 2 && total < tope; var++) {
                 const char *clave = f->texto;
                 if (var == 1) {
                     if (!kata_a_hira(f->texto, hira, sizeof hira)) break;
                     clave = hira;
                 }
-                for (int di = 0; di < nd && total < max; di++) {
+                for (int di = 0; di < nd && total < tope; di++) {
                     const Dic *d = &ds[di];
                     const uint32_t *refs;
                     uint32_t nr = dic_buscar(d, clave, &refs);
-                    for (uint32_t j = 0; j < nr && total < max; j++) {
+                    for (uint32_t j = 0; j < nr && total < tope; j++) {
                         Entrada e = dic_entrada(d, refs[j]);
                         if (f->ntags && !regla_ok(e.reglas, f->tags[f->ntags - 1]))
                             continue;
@@ -95,5 +102,7 @@ int buscar(const Dic *ds, int nd, const Deconj *dc, const char *texto, Resultado
         }
     }
     qsort(out, (size_t)total, sizeof *out, cmp);
+    if (total > max) total = max;
+    memcpy(res, out, sizeof *out * (size_t)(total > 0 ? total : 0));
     return total;
 }

@@ -130,9 +130,10 @@ def main():
                 sys.exit(f"{ruta.rsplit('/', 1)[-1]}: no es un diccionario de palabras de Yomitan "
                          "(los de kanji o de frecuencias no sirven)")
             titulo = None
-            try:
-                titulo = json.load(zf.open("index.json")).get("title")
-            except (KeyError, ValueError):
+            indices = [n for n in zf.namelist() if re.search(r"(^|/)index\.json$", n)]
+            try:  # puede estar en una subcarpeta, como los term_bank
+                titulo = json.load(zf.open(min(indices, key=len))).get("title") if indices else None
+            except (KeyError, ValueError, AttributeError):
                 pass
             titulos.append(str(titulo).strip() if titulo else re.sub(r"\.zip$", "", ruta.rsplit("/", 1)[-1]))
             grupos = defaultdict(list)
@@ -151,7 +152,7 @@ def main():
                     for x in l:
                         if x not in lineas:
                             lineas.append(x)
-                    reglas.update(r for r in f[3].split() if r)
+                    reglas.update(r for r in (f[3] or "").split() if r)
                     reglas.update(c for c in cods if RE_REGLA.match(c))
                     puntaje = f[4] if puntaje is None else max(puntaje, f[4])
                 if not lineas or all(x.startswith("⟶") for x in lineas):
@@ -204,7 +205,7 @@ def main():
     print(f"{salida}: {len(orden)} claves, {len(entradas)} entradas, "
           f"{(off_strings + len(strings)) / 1e6:.1f} MB", file=sys.stderr)
     # para yomiocr -c: el nombre que se muestra en la lista y en el popup
-    print("TITULO\t" + " + ".join(titulos).replace("\t", " ").replace("\n", " "), flush=True)
+    print("TITULO\t" + re.sub(r"[\t\r\n]", " ", " + ".join(titulos)), flush=True)
 
 
 if __name__ == "__main__":
