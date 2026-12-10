@@ -46,6 +46,8 @@ void dibujo_rect(float x, float y, float w, float h, float radio, uint32_t color
 void dibujo_marco(float x, float y, float w, float h, float radio, float grosor, uint32_t color);
 void dibujo_glifos(Fuente *f, const Glifos *gs, int desde, int hasta);
 void dibujo_fin(void);
+/* Desde acá se dibuja solo dentro de (x, y, w, h), en píxeles del buffer; w <= 0 lo saca. */
+void dibujo_recorte(float x, float y, float w, float h);
 
 /* Imágenes: textura desde RGBA de 8 bits sin premultiplicar (con el contexto GL activo), y dibujarla
  * en (x, y, w, h) en píxeles del buffer. */

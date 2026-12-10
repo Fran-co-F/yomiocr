@@ -535,6 +535,18 @@ void dibujo_textura(unsigned tex, float x, float y, float w, float h)
     glDrawArrays(GL_TRIANGLES, 0, 6);
 }
 
+void dibujo_recorte(float x, float y, float w, float h)
+{
+    vaciar_rects(); /* lo pendiente va con el recorte anterior */
+    vaciar_texto();
+    if (w <= 0 || h <= 0) {
+        glDisable(GL_SCISSOR_TEST);
+        return;
+    }
+    glEnable(GL_SCISSOR_TEST);
+    glScissor((GLint)x, (GLint)((float)pant_h - (y + h)), (GLsizei)w, (GLsizei)h); /* GL cuenta desde abajo */
+}
+
 void dibujo_fin(void)
 {
     vaciar_rects();

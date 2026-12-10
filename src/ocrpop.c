@@ -123,7 +123,11 @@ typedef struct {
     int n;
 } Grupo;
 static Grupo grupos[MAX_GRUPOS];
-static int ngrupos, scroll;
+static int ngrupos;
+/* Desplazamiento del contenido en píxeles lógicos (la rueda mueve el texto, no salta de palabra). */
+static float desp;
+static float recorte_y;    /* arriba de esto (en px del buffer) no se dibuja contenido: el aviso de Anki */
+static int glifos_fijos;   /* los glifos [0, glifos_fijos) son el aviso: van sin desplazar ni recortar */
 static Entrada entrada_de(int i) { return dic_entrada(&dics[res[i].dic], res[i].entrada); }
 static Entrada palabra(int g) { return entrada_de(grupos[g].m[0]); } /* término y lectura del grupo */
 enum { A_NADA, A_NUEVA, A_EXISTE, A_AGREGADA, A_ERROR, A_ENVIANDO };
@@ -427,8 +431,11 @@ static void recortar_a_ancho(const char *s, int px, float max, char *o, size_t c
     }
 }
 
-static int componer_popup(void)
+/* Arma el popup; devuelve el alto en px lógicos. sobra: cuánto (px del buffer) le faltó al
+ * contenido para llegar abajo con el desplazamiento actual (0 si llegó). */
+static int componer_una_vez(float *sobra)
 {
+    *sobra = 0;
     double e = popup.escala > 0 ? popup.escala : mon.escala;
     float E = (float)e, pad = POP_PAD * E, y = POP_MARGEN_TOP * E, w = (float)aj.ancho * E - 2 * pad, a;
     float limite = (float)aj.alto_max * E;
@@ -438,6 +445,8 @@ static int componer_popup(void)
     nseps = 0;
     nchips = 0;
     npuestas = 0;
+    glifos_fijos = 0;
+    recorte_y = POP_MARCO * E;
     if (!ndics) { /* si no, Shift no mostraría nada y no se entendería por qué */
         const char *t = "No hay diccionarios activos: agregá uno en la configuración (clic en el ícono de la bandeja).";
         y += componer(fuente, &glifos, t, (int)strlen(t), pl, C_AVISO, pad, y, w, 0, NULL);
@@ -448,10 +457,16 @@ static int componer_popup(void)
         snprintf(t, sizeof t, "Anki: %s", anki_msg);
         y += componer(fuente, &glifos, t, (int)strlen(t), pl, anki_msg_info ? C_INFO : C_AVISO, pad, y, w, 0, NULL) +
              POP_AVISO_GAP * E;
+        recorte_y = y - POP_AVISO_GAP * E / 2;
+    } else {
+        recorte_y = POP_MARCO * E;
     }
-    for (int i = scroll; i < ngrupos && y < limite; i++) {
+    glifos_fijos = glifos.n;
+    y -= desp * E;
+    int i = 0;
+    for (; i < ngrupos && y < limite; i++) {
         Entrada en = palabra(i);
-        if (i > scroll && nseps < 64) seps[nseps++] = y - POP_SEP_GAP * E; /* separador arriba de cada palabra menos la primera */
+        if (i > 0 && nseps < 64) seps[nseps++] = y - POP_SEP_GAP * E; /* separador arriba de cada palabra menos la primera */
         float alto_t = componer(fuente, &glifos, en.termino, (int)strlen(en.termino), pt, C_TITULO, pad, y, 0, 0, &a);
         if (en.lectura[0]) {
             char tmp[256];
@@ -472,8 +487,10 @@ static int componer_popup(void)
             b->x = (float)aj.ancho * E - pad - b->w;
             b->y = y + ((float)pt * POP_TITULO_BTN_REL - b->h) / 2;
             b->entrada = i;
-            componer(fuente, &glifos, t, (int)strlen(t), pl, C_BOTON_TXT, b->x + POP_BTN_PAD_X * E,
-                     b->y + (b->h - (float)pl * 1.45f) / 2, 0, 0, NULL);
+            if (b->y + b->h <= recorte_y) nbotones--; /* quedó arriba, fuera de la vista: no se toca */
+            else
+                componer(fuente, &glifos, t, (int)strlen(t), pl, C_BOTON_TXT, b->x + POP_BTN_PAD_X * E,
+                         b->y + (b->h - (float)pl * 1.45f) / 2, 0, 0, NULL);
         }
         y += alto_t;
         /* frecuencias: "JPDB 4101" como etiquetas, cortando renglón si no entran */
@@ -526,8 +543,21 @@ static int componer_popup(void)
         }
         y += POP_ENTRADA_GAP * E;
     }
-    if (y > limite) y = limite;
+    if (i == ngrupos && y < limite) *sobra = limite - y;
+    if (y > limite || desp > 0) y = limite;
     return (int)(y / E) + (int)POP_PIE_EXTRA;
+}
+
+static int componer_popup(void)
+{
+    float sobra, E = (float)(popup.escala > 0 ? popup.escala : mon.escala);
+    int alto = componer_una_vez(&sobra);
+    if (sobra > 0 && desp > 0) { /* se pasó del final (la rueda siguió bajando): pegarlo abajo y rehacer */
+        desp -= sobra / E;
+        if (desp < 0) desp = 0;
+        alto = componer_una_vez(&sobra);
+    }
+    return alto;
 }
 
 static void pintar(Sup *s)
@@ -545,6 +575,8 @@ static void pintar(Sup *s)
         if (i == encima && st != A_ENVIANDO) c = st == A_EXISTE || st == A_AGREGADA ? C_BOTON_OK_ENCIMA : C_BOTON_ENCIMA;
         dibujo_rect(botones[i].x, botones[i].y, botones[i].w, botones[i].h, POP_RADIO_BTN * E, c);
     }
+    /* el contenido, recortado adentro del marco (y debajo del aviso de Anki) */
+    dibujo_recorte(0, recorte_y, (float)s->bw, (float)s->bh - POP_MARCO * E - recorte_y);
     for (int k = 0; k < ntex_a_borrar; k++) dibujo_textura_borrar(tex_a_borrar[k]);
     ntex_a_borrar = 0;
     for (int k = 0; k < npuestas; k++) {
@@ -558,7 +590,9 @@ static void pintar(Sup *s)
     }
     for (int k = 0; k < nchips; k++) dibujo_rect(chips[k].x, chips[k].y, chips[k].w, chips[k].h, 4 * E, C_SEPARADOR);
     for (int k = 0; k < nseps; k++) dibujo_rect(POP_PAD * E, seps[k], (float)s->bw - 2 * POP_PAD * E, E, 0, C_SEPARADOR);
-    dibujo_glifos(fuente, &glifos, 0, glifos.n);
+    dibujo_glifos(fuente, &glifos, glifos_fijos, glifos.n);
+    dibujo_recorte(0, 0, 0, 0);
+    dibujo_glifos(fuente, &glifos, 0, glifos_fijos);
 }
 
 static void refrescar(Sup *s)
@@ -832,7 +866,7 @@ static void seguir_mouse(int cx, int cy)
     if (cfg.verbose)
         fprintf(stderr, "búsqueda \"%s\": %.2f ms, %d resultados en %d palabras\n", texto_linea + offs[ci], ms() - t, nres,
                 ngrupos);
-    scroll = 0;
+    desp = 0;
     memset(anki_estado, 0, sizeof anki_estado);
     anki_msg[0] = 0;
     if (ngrupos || !ndics) mostrar(&l->car[ci]); /* sin diccionarios: el popup lo avisa */
@@ -1118,7 +1152,6 @@ static void agregar_a_anki(int g)
 /* ---------- puntero (solo llega cuando el popup está fijo) ---------- */
 
 static double ptr_x, ptr_y;
-static double acum_rueda;
 
 static int boton_en(Sup *s, double x, double y)
 {
@@ -1196,14 +1229,11 @@ static void p_button(Sup *s, uint32_t b, int apretado)
 }
 static void p_axis(Sup *s, double v)
 {
-    acum_rueda += v;
-    if (acum_rueda > -10 && acum_rueda < 10) return; /* rueda: 10-15 por clic; touchpad: de a poco */
-    int ant = scroll;
-    scroll += acum_rueda > 0 ? 1 : -1;
-    acum_rueda = 0;
-    if (scroll > ngrupos - 1) scroll = ngrupos - 1;
-    if (scroll < 0) scroll = 0;
-    if (scroll != ant) {
+    /* rueda: 10-15 por clic, unos dos renglones; touchpad: de a poco. El final lo ajusta componer_popup. */
+    float ant = desp;
+    desp += (float)v * 2.5f;
+    if (desp < 0) desp = 0;
+    if (desp != ant) {
         encima = -1;
         mostrar(NULL);
         actualizar_encima(s);
