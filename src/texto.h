@@ -34,6 +34,8 @@ float alto_linea(int px);
 
 void dibujo_inicio(int ancho, int alto);
 void dibujo_rect(float x, float y, float w, float h, float radio, uint32_t color);
+/* Solo el contorno (de `grosor` píxeles hacia adentro): lo de adentro queda sin pintar. */
+void dibujo_marco(float x, float y, float w, float h, float radio, float grosor, uint32_t color);
 void dibujo_glifos(Fuente *f, const Glifos *gs, int desde, int hasta);
 void dibujo_fin(void);
 #endif

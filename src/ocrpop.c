@@ -253,8 +253,10 @@ static int componer_popup(void)
 static void pintar(Sup *s)
 {
     float E = (float)s->escala;
-    dibujo_rect(0, 0, (float)s->bw, (float)s->bh, 9 * E, estado == FIJO ? C_BORDE_FIJO : C_BORDE);
+    /* fondo y marco por separado: si el borde fuera un rectángulo lleno debajo del fondo, la
+     * opacidad del fondo mostraría el borde y no lo que hay detrás del popup */
     dibujo_rect(1.5f * E, 1.5f * E, (float)s->bw - 3 * E, (float)s->bh - 3 * E, 8 * E, C_FONDO);
+    dibujo_marco(0, 0, (float)s->bw, (float)s->bh, 9 * E, 1.5f * E, estado == FIJO ? C_BORDE_FIJO : C_BORDE);
     for (int i = 0; i < nbotones; i++) {
         int st = anki_estado[botones[i].entrada];
         uint32_t c = st == A_EXISTE || st == A_AGREGADA ? C_BOTON_OK : st == A_ERROR ? C_BOTON_MAL : C_BOTON;

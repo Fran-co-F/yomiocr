@@ -257,7 +257,7 @@ static char opciones[3][MAX_OPC][128];
 static int nopciones[3], listas_cargadas;
 
 /* Muestras de color (filas COLOR) y la vista previa: rectángulos que se dibujan antes del texto. */
-typedef struct { float x, y, w, h, r; uint32_t c; } Rect;
+typedef struct { float x, y, w, h, r; uint32_t c; float marco; } Rect; /* marco > 0: solo el contorno */
 static Rect rects[32];
 static int nrects;
 static char antes_edicion[256]; /* para volver atrás un color mal escrito */
@@ -363,8 +363,8 @@ static void componer_vista(void)
         y += 7;
     }
     float h = y - y0 + 3;
-    rects[fondo] = (Rect){x0, y0, w, h, 9, tema.borde_fijo};
-    rects[fondo + 1] = (Rect){x0 + 1.5f, y0 + 1.5f, w - 3, h - 3, 8, tema.fondo};
+    rects[fondo] = (Rect){x0 + 1.5f, y0 + 1.5f, w - 3, h - 3, 8, tema.fondo};
+    rects[fondo + 1] = (Rect){x0, y0, w, h, 9, tema.borde_fijo, 1.5f};
 }
 
 static void componer_ventana(void)
@@ -437,7 +437,8 @@ static void pintar(Sup *s)
     dibujo_rect((W_FILAS - 1) * E, 60 * E, E, (ALTO - 80) * E, 0, C_LINEA);
     for (int i = 0; i < nrects; i++) {
         const Rect *r = &rects[i];
-        dibujo_rect(r->x * E, r->y * E, r->w * E, r->h * E, r->r * E, r->c);
+        if (r->marco > 0) dibujo_marco(r->x * E, r->y * E, r->w * E, r->h * E, r->r * E, r->marco * E, r->c);
+        else dibujo_rect(r->x * E, r->y * E, r->w * E, r->h * E, r->r * E, r->c);
     }
     for (int i = 0; i < nbtn; i++) {
         const Btn *b = &btn[i];

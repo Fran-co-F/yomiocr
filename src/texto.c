@@ -284,15 +284,18 @@ static const char *fs_texto =
     "void main(){ gl_FragColor = v_c * texture2D(t, v_uv).a; }";
 /* Rectángulo redondeado por distancia con signo: un quad por rectángulo, borde suave. */
 static const char *vs_rect =
-    "attribute vec2 p; attribute vec2 loc; attribute vec3 forma; attribute vec4 c; uniform vec2 pant;"
-    "varying vec2 v_loc; varying vec3 v_forma; varying vec4 v_c;"
+    "attribute vec2 p; attribute vec2 loc; attribute vec4 forma; attribute vec4 c; uniform vec2 pant;"
+    "varying vec2 v_loc; varying vec4 v_forma; varying vec4 v_c;"
     "void main(){ v_loc=loc; v_forma=forma; v_c=c;"
     " gl_Position=vec4(p.x/pant.x*2.0-1.0, 1.0-p.y/pant.y*2.0, 0.0, 1.0); }";
 static const char *fs_rect =
-    "precision mediump float; varying vec2 v_loc; varying vec3 v_forma; varying vec4 v_c;"
+    "precision mediump float; varying vec2 v_loc; varying vec4 v_forma; varying vec4 v_c;"
     "void main(){ vec2 q = abs(v_loc) - v_forma.xy + v_forma.z;"
     " float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - v_forma.z;"
-    " gl_FragColor = v_c * clamp(0.5 - d, 0.0, 1.0); }";
+    " float a = clamp(0.5 - d, 0.0, 1.0);"
+    /* forma.w = grosor del marco: se resta el interior y queda solo el anillo (0 = relleno) */
+    " if (v_forma.w > 0.0) a -= clamp(0.5 - d - v_forma.w, 0.0, 1.0);"
+    " gl_FragColor = v_c * a; }";
 
 static GLuint prog_texto, prog_rect;
 static GLint u_pant_t, u_pant_r;
@@ -301,7 +304,7 @@ static int listo, pant_w, pant_h;
 #define MAXV 6 * 8192
 static float vt[MAXV * 8]; /* texto: p(2) uv(2) c(4) */
 static int nvt;
-static float vr[MAXV * 11]; /* rect: p(2) loc(2) forma(3) c(4) */
+static float vr[MAXV * 12]; /* rect: p(2) loc(2) forma(4: medio ancho, medio alto, radio, grosor) c(4) */
 static int nvr;
 
 static GLuint compilar(const char *vs, const char *fs, const char **attrs, int nattrs)
@@ -372,10 +375,10 @@ static void vaciar_rects(void)
     glUseProgram(prog_rect);
     glUniform2f(u_pant_r, (float)pant_w, (float)pant_h);
     for (int i = 0; i < 4; i++) glEnableVertexAttribArray((GLuint)i);
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 11 * 4, vr);
-    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 11 * 4, vr + 2);
-    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, 11 * 4, vr + 4);
-    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, 11 * 4, vr + 7);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 12 * 4, vr);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 12 * 4, vr + 2);
+    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 12 * 4, vr + 4);
+    glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, 12 * 4, vr + 8);
     glDrawArrays(GL_TRIANGLES, 0, nvr);
     nvr = 0;
 }
@@ -407,7 +410,7 @@ void dibujo_inicio(int ancho, int alto)
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
 }
 
-void dibujo_rect(float x, float y, float w, float h, float radio, uint32_t color)
+static void rect(float x, float y, float w, float h, float radio, float grosor, uint32_t color)
 {
     if (nvt) vaciar_texto(); /* respetar el orden de dibujo */
     if (nvr + 6 > MAXV) vaciar_rects();
@@ -416,13 +419,19 @@ void dibujo_rect(float x, float y, float w, float h, float radio, uint32_t color
     float hx = w / 2, hy = h / 2, cx = x + hx, cy = y + hy;
     float esq[6][2] = {{-1, -1}, {1, -1}, {1, 1}, {-1, -1}, {1, 1}, {-1, 1}};
     for (int i = 0; i < 6; i++) {
-        float *v = vr + 11 * nvr++;
+        float *v = vr + 12 * nvr++;
         /* medio píxel extra para que el borde suave no quede recortado */
         float lx = esq[i][0] * (hx + 1), ly = esq[i][1] * (hy + 1);
         v[0] = cx + lx; v[1] = cy + ly; v[2] = lx; v[3] = ly;
-        v[4] = hx; v[5] = hy; v[6] = radio;
-        memcpy(v + 7, c, sizeof c);
+        v[4] = hx; v[5] = hy; v[6] = radio; v[7] = grosor;
+        memcpy(v + 8, c, sizeof c);
     }
+}
+
+void dibujo_rect(float x, float y, float w, float h, float radio, uint32_t color) { rect(x, y, w, h, radio, 0, color); }
+void dibujo_marco(float x, float y, float w, float h, float radio, float grosor, uint32_t color)
+{
+    rect(x, y, w, h, radio, grosor, color);
 }
 
 void dibujo_glifos(Fuente *f, const Glifos *gs, int desde, int hasta)
