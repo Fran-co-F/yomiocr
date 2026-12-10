@@ -10,6 +10,8 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
@@ -592,7 +594,9 @@ static void pegar_portapapeles(char *dst, size_t cap)
     char buf[256];
     size_t n = 0;
     ssize_t r;
-    while (n + 1 < sizeof buf && (r = read(p[0], buf + n, sizeof buf - 1 - n)) != 0) {
+    /* Como mucho 1 s: si el dueño del portapapeles no contesta, la ventana no se congela. */
+    struct pollfd pf = {p[0], POLLIN, 0};
+    while (n + 1 < sizeof buf && poll(&pf, 1, 1000) > 0 && (r = read(p[0], buf + n, sizeof buf - 1 - n)) != 0) {
         if (r < 0) {
             if (errno == EINTR) continue;
             break;
@@ -600,6 +604,7 @@ static void pegar_portapapeles(char *dst, size_t cap)
         n += (size_t)r;
     }
     close(p[0]);
+    kill(pid, SIGKILL); /* si ya terminó, no hace nada (el zombi se recoge abajo) */
     int st = 0;
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
     }

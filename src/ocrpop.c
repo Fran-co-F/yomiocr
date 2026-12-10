@@ -591,7 +591,10 @@ static void fijar(void)
     encima = -1;
     anki_msg[0] = 0;
     anki_msg_info = 0;
-    /* Mostrar el borde fijo y los botones de inmediato, sin esperar a que AnkiConnect conteste. */
+    /* Mostrar el borde fijo y los botones de inmediato, sin esperar a que AnkiConnect conteste. Hasta
+     * que conteste, todas cuentan como nuevas (no el estado que dejó el popup anterior); al tocar
+     * «＋ Anki» se vuelve a preguntar si existe antes de agregar. */
+    for (int i = 0; i < 64; i++) anki_estado[i] = A_NUEVA;
     mostrar(NULL);
     wl_display_flush(wl_dpy());
     if (anki_on) {

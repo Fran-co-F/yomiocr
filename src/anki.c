@@ -268,7 +268,7 @@ static void a_katakana(const char *s, char *o, size_t cap)
  * Agrega a q una forma de la palabra como regex: cada carácter escapado y, entre carácter y
  * carácter, furigana opcional: paréntesis (容易 (たやす) い), corchetes (食[た]べる) o <ruby>/<rt>.
  */
-#define FURI "(?:\\s*(?:[(（][^)）]*[)）]|\\[[^\\]]*\\]|<r[tp][^>]*>[^<]*</r[tp]>|<[^>]*>|&nbsp;)\\s*)*"
+#define FURI "(?:\\s|[(（][^)）]*[)）]|\\[[^\\]]*\\]|<r[tp][^>]*>[^<]*</r[tp]>|<[^>]*>|&nbsp;)*"
 static size_t agregar_forma(char *q, size_t k, size_t cap, const char *forma)
 {
     for (const char *p = forma; *p && k + 256 < cap;) {

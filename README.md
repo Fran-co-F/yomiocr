@@ -28,7 +28,8 @@ definición al lado de la palabra; al soltar Shift el popup queda fijo y podés 
   poné `libonnxruntime.so.1` (de las [releases oficiales](https://github.com/microsoft/onnxruntime/releases)
   o de un venv de Python con `onnxruntime`) en `third_party/onnxruntime/lib/`.
 - Una fuente con japonés (por ejemplo Noto Sans CJK).
-- Opcional: `grim` (respaldo si el compositor no ofrece `wlr-screencopy`), Anki con
+- Opcional: `wl-clipboard` (Ctrl+V en los campos de la configuración), `grim` (respaldo si el
+  compositor no ofrece `wlr-screencopy`), Anki con
   [AnkiConnect](https://ankiweb.net/shared/info/2055492159).
 
 En Arch:
