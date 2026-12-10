@@ -3,6 +3,7 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -198,6 +199,17 @@ static void test_lista_dics(const char *dir)
     assert(carpeta);
     DicInfo d[MAX_DICS];
     assert(dics_leer(d, MAX_DICS) == 0); /* nada todavía (y no hay jitendex instalado en dat/) */
+    /* carpeta de imágenes: x.ydx -> x.img, se borra entera (con subcarpetas) */
+    char img[700], sub[760], arch[800], ydx[700];
+    snprintf(ydx, sizeof ydx, "%s/con_img.ydx", carpeta);
+    dics_carpeta_img(ydx, img, sizeof img);
+    assert(!strcmp(img + strlen(img) - 12, "/con_img.img"));
+    snprintf(sub, sizeof sub, "%s/zuhan", img);
+    snprintf(arch, sizeof arch, "%s/001.png", sub);
+    assert(!mkdir(img, 0755) && !mkdir(sub, 0755));
+    fclose(fopen(arch, "w"));
+    assert(!dics_borrar_img(ydx) && access(img, F_OK));
+    assert(!dics_borrar_img(ydx)); /* ya no está: no es error */
     const char *t[] = {"猫"}, *g[] = {"cat"};
     int32_t p[] = {1};
     snprintf(d[0].ruta, sizeof d[0].ruta, "%s/uno.ydx", carpeta);
