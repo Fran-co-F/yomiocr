@@ -535,12 +535,33 @@ static void recortar_oracion(int ini, int fin, int *desde, int *hasta)
     *hasta = offs[b];
 }
 
-/* Al soltar Shift: el popup queda fijo. A Anki no se le pregunta nada hasta que tocás un botón. */
+/* Al soltar Shift: el popup queda fijo y se le pregunta a Anki cuáles de las palabras ya tenés
+ * (mientras Shift está apretado no: ahí el popup cambia con cada carácter). */
 static void fijar(void)
 {
     estado = FIJO;
     encima = -1;
     anki_msg[0] = 0;
+    anki_msg_info = 0;
+    if (anki_on) {
+        char ya[400] = "";
+        size_t k = 0;
+        for (int i = 0; i < nres && i < 64; i++) {
+            const char *term = dic_entrada(&dic, res[i].entrada).termino;
+            int r = anki_existe(term, anki_msg, sizeof anki_msg);
+            if (r < 0) { /* Anki cerrado o mal configurado: avisar una vez y no insistir con el resto */
+                fprintf(stderr, "Anki: %s\n", anki_msg);
+                break;
+            }
+            anki_estado[i] = r ? A_EXISTE : A_NUEVA;
+            if (r && !strstr(ya, term) && k + strlen(term) + 8 < sizeof ya)
+                k += (size_t)snprintf(ya + k, sizeof ya - k, "%s%s", k ? "、" : "", term);
+        }
+        if (!anki_msg[0] && ya[0]) {
+            snprintf(anki_msg, sizeof anki_msg, "ya tenés %s", ya);
+            anki_msg_info = 1;
+        }
+    }
     mostrar(NULL);
 }
 
