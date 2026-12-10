@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* IPC de Hyprland: el mismo socket que usa hyprctl, sin lanzar procesos. */
 #ifndef HYPR_H
 #define HYPR_H

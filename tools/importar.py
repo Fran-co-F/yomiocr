@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """
 Convierte uno o más diccionarios Yomitan (.zip) en un índice binario que yomipop
 mapea en memoria (mmap) y busca con búsqueda binaria: no hay parseo al arrancar.

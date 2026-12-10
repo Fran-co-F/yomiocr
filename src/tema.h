@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * Colores del popup y de la ventana de configuración. Salen de una paleta chica con roles al estilo
  * Material, los mismos que genera noctalia 5:

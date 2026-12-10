@@ -1,90 +1,135 @@
-# yomipop / yomiocr
+# yomiocr
 
-Diccionario popup japonés en C para Hyprland, sin toolkit: Wayland directo (wlr-layer-shell,
-xdg-shell, fractional-scale-v1, viewporter, cursor-shape-v1), EGL + GLES2, HarfBuzz + FreeType con
-atlas de glifos propio y bandeja del sistema por D-Bus (`StatusNotifierItem` + `dbusmenu`).
+Diccionario popup japonés por OCR para **Hyprland**, escrito en C sin toolkit. Mantenés **Shift**
+sobre texto japonés en cualquier parte de la pantalla (un juego, un video, una imagen) y aparece la
+definición al lado de la palabra; al soltar Shift el popup queda fijo y podés mandar la palabra a
+**Anki**. Es la idea de [meikipop](https://github.com/rtr46/meikipop), reescrita en C para Wayland.
 
-- **`yomiocr`**: estilo meikipop. Queda en la bandeja del sistema (ícono `読`). Mantené **Shift**
-  sobre texto en pantalla → captura (`wlr-screencopy`, propia), OCR con los modelos de meikiocr en
-  onnxruntime (texto horizontal y vertical/縦書き), popup al lado de la palabra. Al **soltar Shift** el popup queda fijo y clickeable: «＋ Anki» agrega la
-  nota, «✓ Anki» abre las que ya tenés, la rueda pasa entradas. Se cierra al salir del popup o al
-  alejar el mouse.
-- **`yomipop`**: el primer prototipo; barra con la línea que llega por stdin.
+- OCR local con los modelos de [meikiocr](https://github.com/rtr46/meikiocr) sobre onnxruntime:
+  texto horizontal y vertical (縦書き).
+- Diccionarios de Yomitan (probado con Jitendex) y deconjugación con las reglas de meikipop.
+- Anki vía AnkiConnect: agrega notas con lectura, definiciones, oración e imagen, y avisa qué
+  palabras del popup ya tenés (aunque estén guardadas en kana, con furigana o con HTML alrededor).
+- Ventana de configuración con vista previa; colores propios o los de [noctalia](https://github.com/noctalia-dev/noctalia)
+  (v5); fondo translúcido con blur del compositor.
+- Liviano: en reposo no usa CPU; los modelos se cargan al primer Shift y se descargan solos tras
+  unos minutos sin uso.
 
-## Armar e instalar
+> Estado: hecho para uso propio en Hyprland. Funciona, pero no está probado en otras máquinas;
+> los reportes de errores son bienvenidos.
+
+## Requisitos
+
+- **Hyprland** (usa su socket IPC para el cursor y los monitores, y su protocolo de atajos globales).
+- Bibliotecas: `wayland`, EGL/GLES2 (`libglvnd`/Mesa), `freetype2`, `harfbuzz`, `fontconfig`,
+  `json-c`, `libxkbcommon`, `libsystemd` (bandeja por D-Bus), `libjpeg`; `wayland-scanner` para
+  compilar.
+- **onnxruntime** (API en C). En Arch: `pacman -S onnxruntime-cpu`. Si tu distribución no lo trae,
+  poné `libonnxruntime.so.1` (de las [releases oficiales](https://github.com/microsoft/onnxruntime/releases)
+  o de un venv de Python con `onnxruntime`) en `third_party/onnxruntime/lib/`.
+- Una fuente con japonés (por ejemplo Noto Sans CJK).
+- Opcional: `grim` (respaldo si el compositor no ofrece `wlr-screencopy`), Anki con
+  [AnkiConnect](https://ankiweb.net/shared/info/2055492159).
+
+En Arch:
+
+    pacman -S wayland libglvnd freetype2 harfbuzz fontconfig json-c libxkbcommon systemd-libs \
+              libjpeg-turbo onnxruntime-cpu noto-fonts-cjk python
+
+## Instalar
 
     make
-    make install    # instala en ~/.local (bin, datos, .desktop, ícono y libonnxruntime)
+    make diccionario DIC=~/Descargas/jitendex-yomitan.zip   # cualquier diccionario de Yomitan (.zip)
+    make modelos     # baja los modelos de OCR (no hace falta si ya usás meikipop)
+    make install     # en ~/.local (PREFIX=... para otro lugar)
 
-Si todavía no tenés los modelos descargados (por meikipop en `~/.cache/huggingface/hub`):
+`make uninstall` lo saca. Si usás noctalia 5, `make install` también deja la plantilla de colores
+(ver *Colores*).
 
-    make modelos    # los baja a ~/.local/share/yomiocr/modelos/
+Después, el atajo en Hyprland. yomiocr registra el atajo global `yomiocr:buscar`; hay que asociarlo a
+Shift sin consumir la tecla:
 
-Para regenerar el índice de diccionario desde un ZIP de Jitendex:
+```lua
+-- hyprland.lua
+hl.bind("Shift_L", hl.dsp.global("yomiocr:buscar"), { non_consuming = true, ignore_mods = true })
+```
 
-    python3 tools/importar.py data/jitendex.ydx "~/meikipop-rs/[Bilingual] Jitendex (Recommended).zip"
+```ini
+# hyprland.conf (formato clásico)
+bindni = , Shift_L, global, yomiocr:buscar
+```
 
-`onnxruntime`: si está instalado en el sistema (`sudo pacman -S onnxruntime-cpu`) se usa ese; si no,
-el enlazado en `third_party/onnxruntime/lib/` (el header de la API en C, v1.27, está en
-`third_party/onnxruntime/`), que `make install` copia a `~/.local/lib/yomiocr/`.
-
-Para desinstalar: `make uninstall`.
+Y que arranque con la sesión (`yomiocr` queda en la bandeja del sistema).
 
 ## Usar
 
     yomiocr            # queda en la bandeja; -v muestra tiempos de captura, OCR y búsqueda
-    yomiocr -c         # ventana de configuración (Popup y Anki; ~/.config/yomiocr/config.ini)
-    yomiocr -t captura.ppm:x,y   # prueba sin Hyprland: imagen como captura, (x,y) como mouse
+    yomiocr -c         # ventana de configuración (~/.config/yomiocr/config.ini)
+    yomiocr -t captura.ppm:x,y   # prueba sin Hyprland: la imagen hace de pantalla, (x,y) de mouse
 
-- **Bandeja del sistema**: clic izquierdo abre la configuración, clic del medio pausa/reanuda, clic
-  derecho abre el menú (*Configuración…*, *Pausar / Reanudar*, *Salir*).
-- **Atajo global de Hyprland**: registra `yomiocr:buscar` (con evdev de respaldo). En `keybinds.lua`:
-  ```lua
-  hl.bind("Shift_L", hl.dsp.global("yomiocr:buscar"), { non_consuming = true, ignore_mods = true })
-  ```
-- **Zona que se lee** (`yomiocr -c`, pestaña Popup): el OCR mira una zona alrededor del mouse
-  (por defecto 1280×720 lógicos) en vez de la pantalla entera: el detector ve el texto más grande y
-  lee mejor la letra chica. Con líneas muy largas conviene «toda la pantalla». La zona no se mueve
-  mientras el mouse no se acerque a sus bordes, y si la imagen no cambió desde el último Shift no se
-  vuelve a detectar (se reusan las líneas ya leídas). La imagen «pantalla» que va a Anki es siempre
-  el monitor entero.
-- **Colores** (`yomiocr -c`, pestaña Popup, con vista previa en vivo): «yomiocr» (los de siempre),
-  «del sistema» (noctalia 5: `make install` deja la plantilla de usuario
-  `~/.config/noctalia/yomiocr.toml`, noctalia escribe la paleta en `~/.config/yomiocr/noctalia.ini`
-  con cada cambio de tema y yomiocr la toma en el próximo Shift) o «propio» (fondo, texto y acento en hexadecimal; el resto se deriva). Opacidad del fondo
-  aparte; con opacidad < 100 %, el compositor difumina lo de atrás
-  (`ext-background-effect-v1`, sin reglas en la config de Hyprland; se puede apagar). La ventana de configuración usa el mismo tema.
-- **Oración para Anki**: la línea, cortada en el primer bloque de 3+ caracteres latinos de cada lado
-  (romaji o traducción que el OCR pega al japonés).
-- **Modelos bajo demanda**: los modelos de OCR se cargan al primer Shift y se descargan tras unos
-  minutos sin uso (configurable en `yomiocr -c`).
-- **Anki**: toda la configuración de AnkiConnect (URL, mazo, tipo de nota, campos, modo de imagen,
-  etiquetas, duplicados) se edita desde la pestaña *Anki* de `yomiocr -c` (la primera vez importa
-  automáticamente `[Anki]` desde `~/.config/meikipop/config.ini` si existe). Si Anki falla, el
-  motivo aparece arriba del popup.
+- **Shift apretado**: el popup sigue al mouse. **Soltar Shift**: queda fijo; «＋ Anki» agrega la
+  palabra, «✓ Anki» abre las notas que ya tenés, la rueda pasa entradas. Se cierra al alejar el mouse.
+- **Bandeja**: clic izquierdo abre la configuración, clic del medio pausa, clic derecho abre el menú.
+- **Zona que se lee**: por defecto el OCR mira 1280×720 alrededor del mouse (lee mejor la letra
+  chica); para líneas muy largas conviene «toda la pantalla». Si la pantalla no cambió desde el
+  último Shift, no se vuelve a detectar.
+- **Anki**: URL, clave (apiKey), mazo, tipo de nota, campos, imagen (la línea, la pantalla o las dos),
+  etiquetas y repetidas, desde la pestaña *Anki*. Si existe `~/.config/meikipop/config.ini`, la
+  primera vez se importa su sección `[Anki]`. La oración que va a Anki se corta antes de los bloques
+  de texto latino (romaji o traducciones pegadas al japonés). Los errores aparecen arriba del popup.
+- **Colores**: «yomiocr», «propio» (fondo, texto y acento) o «del sistema»: con noctalia 5,
+  `make install` agrega la plantilla de usuario `~/.config/noctalia/yomiocr.toml`; noctalia escribe
+  la paleta en `~/.config/yomiocr/noctalia.ini` con cada cambio de tema y yomiocr la toma sola.
+- **Opacidad y blur**: con opacidad menor a 100 % el popup le pide blur al compositor por
+  `ext-background-effect-v1` (no hacen falta reglas en Hyprland).
 
-## Recorrido del código (en orden de lectura)
+## Cómo está hecho
 
-| Archivo | Líneas | Qué hace |
-|---|---|---|
-| `src/ocrpop.c` | 990 | programa principal: estados (escaneando / fijo), zona, caché de detección, hit test, popup, Anki, bucle con `poll` |
-| `src/ajustes.c` | 583 | `config.ini` propio + ventana de configuración (`xdg-shell`, pestañas Popup y Anki) |
-| `src/wl.c` | 499 | Wayland + EGL: layer-shell, xdg-shell, escala fraccional, puntero, `cursor-shape-v1`, teclado `xkbcommon` |
-| `src/anki.c` | 472 | cliente HTTP a mano para AnkiConnect, JSON, JPEG en memoria, base64, validación |
-| `src/texto.c` | 455 | HarfBuzz, corte de líneas, atlas FreeType, shaders de texto y rectángulos (SDF), ícono de bandeja |
-| `src/tray.c` | 374 | bandeja del sistema (`StatusNotifierItem` + `com.canonical.dbusmenu` vía `sd-bus`) |
-| `src/ocr.c` | 364 | onnxruntime: preproceso (bilineal, BGR, NCHW), detección, reconocimiento horizontal y vertical (por tramos), supresión de solapamientos |
-| `src/tema.c` | 165 | colores: paleta con roles (Material/noctalia) → los colores del popup y la ventana |
-| `src/captura.c` | 197 | `wlr-screencopy` a un buffer `shm` con cola de eventos propia; `grim` de respaldo |
-| `src/deconj.c` | 165 | deconjugación (puerto de meikipop, mismo `deconjugator.json`) |
-| `src/hypr.c` | 102 | socket IPC de Hyprland: cursor y monitores (incluye monitores rotados) |
-| `src/buscar.c` | 93 | coincidencia más larga + filtro gramatical + orden |
-| `src/dic.c` | 70 | índice `.ydx` mapeado en memoria, búsqueda binaria |
-| `src/tecla.c` | 59 | Shift leído del kernel por evdev (respaldo) |
+Todo es C11 sin toolkit: Wayland directo (`wlr-layer-shell`, `xdg-shell`, `wlr-screencopy`,
+`fractional-scale-v1`, `viewporter`, `cursor-shape-v1`, `ext-background-effect-v1`, atajos globales de
+Hyprland), EGL + GLES2 con texto propio (HarfBuzz + FreeType en un atlas), y la bandeja por D-Bus
+(`StatusNotifierItem` + `dbusmenu`).
 
-Costo en reposo: nada (`poll` bloqueado, sin hilos girando). Por Shift (2560×1440, zona media):
-captura ~6 ms + detección ~25 ms (0 si la imagen no cambió) + ~11 ms por línea reconocida (solo la
-del mouse, una vez) + búsqueda ~0,05 ms. Memoria: ~84 MB con los modelos cargados, ~33 MB
-descargados.
+| Archivo | Qué hace |
+|---|---|
+| `src/ocrpop.c` | programa principal: estados (escaneando / fijo), zona, caché, hit test, popup, Anki, bucle con `poll` |
+| `src/ajustes.c` | `config.ini` y la ventana de configuración con vista previa |
+| `src/wl.c` | Wayland + EGL: superficies, escala fraccional, puntero, teclado, blur del compositor |
+| `src/anki.c` | cliente HTTP mínimo para AnkiConnect, JSON, JPEG, búsqueda de repetidas en un solo pedido |
+| `src/texto.c` | HarfBuzz, corte de líneas, atlas FreeType, shaders de texto y rectángulos (SDF) |
+| `src/tray.c` | bandeja del sistema por `sd-bus` |
+| `src/ocr.c` | onnxruntime: preproceso, detección, reconocimiento horizontal y vertical (puerto de meikiocr) |
+| `src/captura.c` | `wlr-screencopy` a memoria compartida; `grim` de respaldo |
+| `src/tema.c` | colores a partir de una paleta con roles (Material / noctalia) |
+| `src/deconj.c` | deconjugación (puerto de la de meikipop, mismo `deconjugator.json`) |
+| `src/buscar.c`, `src/dic.c` | coincidencia más larga sobre un índice `.ydx` mapeado en memoria |
+| `src/hypr.c`, `src/tecla.c` | IPC de Hyprland; Shift por evdev como respaldo |
+| `tools/importar.py` | convierte diccionarios de Yomitan al índice `.ydx` |
+| `src/main.c` | `yomipop`, el primer prototipo: popup para líneas que llegan por stdin (`make yomipop`) |
 
-Nota Mesa: el atlas se crea con un buffer en ceros; con `NULL` el primer upload no se veía.
+Por cada Shift (2560×1440, zona media): captura ~6 ms, detección ~25 ms (0 si la pantalla no
+cambió), ~11 ms por línea reconocida (solo la del mouse) y búsqueda ~0,05 ms. Memoria: ~84 MB con
+los modelos cargados, ~33 MB sin ellos.
+
+## Créditos
+
+- [**meikipop**](https://github.com/rtr46/meikipop) (rtr46, GPL-3.0): la idea, el diseño de uso y la
+  deconjugación; `data/deconjugator.json` viene de meikipop y `src/deconj.c` es un puerto de su
+  `deconjugator.py`.
+- [**meikiocr**](https://github.com/rtr46/meikiocr) (rtr46, Apache-2.0): los modelos de OCR y el
+  preproceso que `src/ocr.c` reproduce.
+- [**Jitendex**](https://jitendex.org) y el formato de diccionarios de [Yomitan](https://github.com/yomidevs/yomitan).
+  El diccionario no se incluye: se genera con `make diccionario` desde el que descargues (respetá su licencia).
+- [**onnxruntime**](https://github.com/microsoft/onnxruntime) (MIT): el header de la API en C está en
+  `third_party/onnxruntime/`.
+- Los protocolos de `proto/` son de sus respectivos proyectos (wayland-protocols, wlr-protocols,
+  hyprland-protocols) con sus licencias.
+
+## Uso de IA
+
+Este proyecto se escribió con ayuda de inteligencia artificial (Claude, de Anthropic): buena parte
+del código fue generada por IA a partir de pedidos, pruebas y revisiones del autor.
+
+## Licencia
+
+[GPL-3.0-or-later](LICENSE). Incluye código derivado de meikipop (GPL-3.0).

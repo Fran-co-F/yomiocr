@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * Ícono en la bandeja del sistema: StatusNotifierItem + menú com.canonical.dbusmenu por D-Bus
  * (sd-bus, de libsystemd). En Hyprland lo muestra la barra (noctalia, waybar...), que hace de

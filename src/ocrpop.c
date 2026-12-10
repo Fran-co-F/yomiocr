@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * yomiocr: popup de diccionario sobre cualquier cosa en pantalla, como meikipop, en C.
  *
@@ -391,12 +392,17 @@ static void escanear(void)
         ox_ant = -1;
         return;
     }
+    int w = 0, h = 0;
     if (zw > 0) {
         cap_ox = (int)(zx * mon.escala + .5);
         cap_oy = (int)(zy * mon.escala + .5);
-        int w = (int)(zw * mon.escala + .5), h = (int)(zh * mon.escala + .5);
+        w = (int)(zw * mon.escala + .5);
+        h = (int)(zh * mon.escala + .5);
         if (cap_ox + w > pantalla.w) w = pantalla.w - cap_ox;
         if (cap_oy + h > pantalla.h) h = pantalla.h - cap_oy;
+        if (w < 32 || h < 32) zw = 0; /* zona vacía (no debería pasar): la pantalla entera */
+    }
+    if (zw > 0) {
         if (captura.w != w || captura.h != h || !captura.rgb) {
             imagen_liberar(&captura);
             captura.rgb = malloc((size_t)w * (size_t)h * 3);
@@ -420,11 +426,11 @@ static void escanear(void)
         pantalla_es_captura = 1;
     }
     double t1 = ms();
-    uint64_t h = hash_imagen(&captura);
-    int igual = h == hash_ant && cap_ox == ox_ant && cap_oy == oy_ant && !strcmp(mon.nombre, mon_ant);
+    uint64_t hash = hash_imagen(&captura);
+    int igual = hash == hash_ant && cap_ox == ox_ant && cap_oy == oy_ant && !strcmp(mon.nombre, mon_ant);
     double t2 = ms();
     if (!igual) nlineas = ocr_detectar(ocr, &captura, lineas, 64);
-    hash_ant = h;
+    hash_ant = hash;
     ox_ant = cap_ox;
     oy_ant = cap_oy;
     snprintf(mon_ant, sizeof mon_ant, "%s", mon.nombre);

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "hypr.h"
 
 #include <json-c/json.h>

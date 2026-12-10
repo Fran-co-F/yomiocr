@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * AnkiConnect (https://foosoft.net/projects/anki-connect/) con un cliente HTTP mínimo hecho a mano.
  * La configuración (mazo, tipo de nota, campos...) sale de ajustes.c.

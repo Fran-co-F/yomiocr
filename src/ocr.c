@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * Puerto a C de meikiocr/ocr.py (solo horizontal). Los números mágicos salen de ahí:
- * entradas 960x544 y 960x32, umbrales 0.5 / 0.1, supresión de solapamientos al 30%.
+ * Puerto a C de meikiocr/ocr.py (https://github.com/rtr46/meikiocr, Apache-2.0), con los modelos
+ * ONNX de rtr46. Los números mágicos salen de ahí: entradas 960x544, 960x32 y 32x480 (vertical),
+ * umbrales 0.5 / 0.1, supresión de solapamientos al 30%, tramos verticales de 420 con 64 de pisada.
  */
 #include "ocr.h"
 

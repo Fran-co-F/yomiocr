@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * OCR con los modelos de meikiocr (rtr46/meiki.text.*) corriendo en onnxruntime desde C.
  * Dos pasos, igual que meikiocr:

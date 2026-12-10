@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Mismo comportamiento que meikipop/anki/client.py. */
 #define _GNU_SOURCE
 #include "anki.h"
@@ -59,6 +60,7 @@ static json_object *invocar(const char *accion, json_object *params, char *err, 
     json_object_object_add(req, "action", json_object_new_string(accion));
     json_object_object_add(req, "version", json_object_new_int(6));
     json_object_object_add(req, "params", params ? params : json_object_new_object());
+    if (aj.anki_clave[0]) json_object_object_add(req, "key", json_object_new_string(aj.anki_clave)); /* apiKey */
     const char *cuerpo = json_object_to_json_string_ext(req, JSON_C_TO_STRING_PLAIN);
 
     json_object *res = NULL;

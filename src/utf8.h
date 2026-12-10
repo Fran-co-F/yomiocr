@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Helpers mínimos de UTF-8. */
 #ifndef UTF8_H
 #define UTF8_H

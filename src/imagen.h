@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Imagen RGB de 8 bits, filas contiguas (sin relleno). */
 #ifndef IMAGEN_H
 #define IMAGEN_H

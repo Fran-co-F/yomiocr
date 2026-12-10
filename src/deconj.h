@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Deconjugador por reglas (formato deconjugator.json de meikipop/Nazeka). */
 #ifndef DECONJ_H
 #define DECONJ_H

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #ifndef BUSCAR_H
 #define BUSCAR_H
 #include "deconj.h"

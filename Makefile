@@ -7,9 +7,10 @@ PREFIX ?= $(HOME)/.local
 DATOS   = $(PREFIX)/share/yomiocr
 NOCTALIA = $(or $(XDG_CONFIG_HOME),$(HOME)/.config)/noctalia
 
-# onnxruntime: la del sistema si está (sudo pacman -S onnxruntime-cpu); si no, la del venv de
-# meikipop enlazada en third_party/onnxruntime/lib. En ese caso «make install» copia la librería
-# a $(PREFIX)/lib/yomiocr y el binario la busca ahí primero ($ORIGIN/../lib/yomiocr).
+# onnxruntime: la del sistema si está (Arch: pacman -S onnxruntime-cpu). Si no, poné
+# libonnxruntime.so.1 (de https://github.com/microsoft/onnxruntime/releases, o la de un venv de
+# Python con onnxruntime) en third_party/onnxruntime/lib/: «make install» la copia a
+# $(PREFIX)/lib/yomiocr y el binario la busca ahí primero ($ORIGIN/../lib/yomiocr).
 ifneq ($(wildcard /usr/include/onnxruntime/onnxruntime_c_api.h),)
 ORT_CFLAGS = -I/usr/include/onnxruntime
 ORT_LIBS   = -lonnxruntime
@@ -62,7 +63,14 @@ modelos:
 	curl -fL -o $(DATOS)/modelos/meiki.text.rec.v0.vertical.32x480.onnx \
 	  $(HF)/meiki.txt.recognition.v0/resolve/main/meiki.text.rec.v0.vertical.32x480.onnx
 
+# Diccionario: cualquier diccionario de Yomitan en .zip (probado con Jitendex).
+#   make diccionario DIC=~/Descargas/jitendex-yomitan.zip
+diccionario:
+	@test -n "$(DIC)" || { echo "uso: make diccionario DIC=/ruta/al/diccionario-yomitan.zip"; exit 1; }
+	python3 tools/importar.py data/jitendex.ydx "$(DIC)"
+
 install: yomiocr
+	@test -f data/jitendex.ydx || { echo "falta data/jitendex.ydx: corré antes «make diccionario DIC=...»"; exit 1; }
 	install -Dm755 yomiocr $(PREFIX)/bin/yomiocr
 	install -Dm644 data/jitendex.ydx $(DATOS)/jitendex.ydx
 	install -Dm644 data/deconjugator.json $(DATOS)/deconjugator.json
@@ -89,4 +97,4 @@ uninstall:
 clean:
 	rm -rf build yomipop yomiocr
 
-.PHONY: all clean install uninstall modelos
+.PHONY: all clean install uninstall modelos diccionario

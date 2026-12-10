@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "wl.h"
 
 #include <GLES2/gl2.h>

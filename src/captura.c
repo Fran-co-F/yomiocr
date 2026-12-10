@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * Captura de pantalla. Camino normal: wlr-screencopy por nuestra propia conexión Wayland. Le
  * pasamos un buffer de memoria compartida, Hyprland copia ahí los píxeles y los convertimos a RGB.

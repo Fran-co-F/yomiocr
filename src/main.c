@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * yomipop: barra con la línea actual de una VN + popup de diccionario al pasar el mouse.
  * Wayland directo (wlr-layer-shell, fractional-scale, viewporter) + EGL/GLES2. Sin toolkit.

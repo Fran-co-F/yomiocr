@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Estado de Shift leído directo del kernel por evdev (hace falta estar en el grupo "input").
  * Así funciona aunque el foco esté en el juego: ningún compositor se mete en el medio. */
 #ifndef TECLA_H

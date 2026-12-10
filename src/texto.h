@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Texto y dibujo en GLES2: HarfBuzz para dar forma, FreeType para rasterizar a un atlas. */
 #ifndef TEXTO_H
 #define TEXTO_H

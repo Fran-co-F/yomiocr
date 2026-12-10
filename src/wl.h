@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * Capa Wayland + EGL: conexión, superficies layer-shell con escala fraccional, y puntero.
  * El programa solo dice qué dibujar (pintar) y qué hacer con el mouse (WlPuntero).

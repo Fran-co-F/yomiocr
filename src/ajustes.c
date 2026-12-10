@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #define _GNU_SOURCE
 #include "ajustes.h"
 
@@ -66,6 +67,7 @@ static const Fila filas[] = {
 
     {"anki", "Botones de Anki", "", SINO, 1, &aj.anki},
     {"anki_url", "AnkiConnect", "", TEXTO, 1, S(anki_url)},
+    {"anki_clave", "Clave de AnkiConnect", "", TEXTO, 1, S(anki_clave)},
     {"anki_mazo", "Mazo", "", LISTA, 1, S(mazo), .lista = L_MAZOS},
     {"anki_tipo", "Tipo de nota", "", LISTA, 1, S(modelo), .lista = L_MODELOS},
     {"campo_palabra", "Campo: palabra", "", LISTA, 1, S(c_palabra), .lista = L_CAMPOS},

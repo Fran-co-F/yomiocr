@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * Ajustes de yomiocr: ~/.config/yomiocr/config.ini (clave = valor) y la ventana para editarlos.
  * La primera vez, la parte de Anki se importa de ~/.config/meikipop/config.ini.
@@ -18,7 +19,7 @@ typedef struct {
     char color_fondo[16], color_texto[16], color_acento[16]; /* tema propio: "#rrggbb" */
     /* Anki */
     int anki;
-    char anki_url[128], mazo[128], modelo[128];
+    char anki_url[128], anki_clave[128], mazo[128], modelo[128]; /* anki_clave: apiKey de AnkiConnect (opcional) */
     char c_palabra[64], c_lectura[64], c_significado[64], c_oracion[64], c_imagen[64];
     char modo_imagen[16];     /* paragraph, fullscreen, both (los mismos valores que meikipop) */
     char etiquetas[128];

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Índice de diccionario .ydx (generado por tools/importar.py), mapeado en memoria. */
 #ifndef DIC_H
 #define DIC_H

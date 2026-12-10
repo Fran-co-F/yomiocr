@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #ifndef CAPTURA_H
 #define CAPTURA_H
 #include "hypr.h"

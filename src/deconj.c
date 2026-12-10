@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * Puerto a C de meikipop/dictionary/deconjugator.py: búsqueda en anchura aplicando
- * reglas de sufijo hasta 10 pasos. Mismas reglas, mismo resultado.
+ * Puerto a C de meikipop/dictionary/deconjugator.py (https://github.com/rtr46/meikipop, GPL-3.0):
+ * búsqueda en anchura aplicando reglas de sufijo hasta 10 pasos. Mismas reglas
+ * (data/deconjugator.json, copiado de meikipop), mismo resultado.
  */
 #include "deconj.h"
 
