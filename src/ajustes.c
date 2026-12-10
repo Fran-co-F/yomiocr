@@ -2,17 +2,23 @@
 #define _GNU_SOURCE
 #include "ajustes.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <linux/input-event-codes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include "anki.h"
+#include "popup_ui.h"
 #include "tema.h"
 #include "texto.h"
+#include "utf8.h"
 #include "wl.h"
 
 Ajustes aj = {
@@ -224,7 +230,7 @@ int ajustes_guardar(void)
 #define W (W_FILAS + W_PREV)
 #define FILA_ALTO 34
 #define Y_FILAS 100
-#define NFILAS_PESTANA 13
+#define NFILAS_PESTANA 14 /* pestaña Popup: 13 (con tema propio); pestaña Anki: 14 */
 #define ALTO (Y_FILAS + NFILAS_PESTANA * FILA_ALTO + 96)
 #define X_CTRL (W_FILAS - 20 - 260) /* donde empiezan los controles */
 #define W_CTRL 260
@@ -263,7 +269,8 @@ static int nopciones[3], listas_cargadas;
 typedef struct { float x, y, w, h, r; uint32_t c; float marco; } Rect; /* marco > 0: solo el contorno */
 static Rect rects[32];
 static int nrects;
-static char antes_edicion[256]; /* para volver atrás un color mal escrito */
+static float prev_x, prev_y, prev_w, prev_h; /* caja de la vista previa (para el fondo cuadriculado) */
+static char antes_edicion[256]; /* para cancelar con Escape o volver atrás un color mal escrito */
 
 /* Las filas de color solo cuentan con el tema propio. */
 static int visible(const Fila *f) { return f->tipo != COLOR || !strcmp(aj.tema, "propio"); }
@@ -277,10 +284,10 @@ static float ancho_texto(const char *s, int px)
     return a / (float)ven.escala;
 }
 
-static void texto(const char *s, int px, uint32_t color, float x, float y, float max)
+static float texto(const char *s, int px, uint32_t color, float x, float y, float max)
 {
     float E = (float)ven.escala;
-    componer(fuente, &gl, s, (int)strlen(s), (int)(px * E + 0.5f), color, x * E, y * E, max * E, 0, NULL);
+    return componer(fuente, &gl, s, (int)strlen(s), (int)(px * E + 0.5f), color, x * E, y * E, max * E, 0, NULL) / E;
 }
 
 /* Texto recortado con "…" para que entre en `max` (los nombres de mazos pueden ser largos). */
@@ -327,47 +334,49 @@ static const char *mostrado(const Fila *f, char *buf, size_t cap)
  */
 static void componer_vista(void)
 {
-    const float x0 = W_FILAS + 10, y0 = Y_FILAS, pad = 12;
+    const float x0 = W_FILAS + 10, y0 = Y_FILAS, pad = POP_PAD;
     float w = (float)aj.ancho;
     if (w > W_PREV - 30) w = W_PREV - 30;
     texto("Vista previa", 13, C_TENUE, x0, 62, 0);
     int pt = aj.px_titulo, pg = aj.px_glosa, pl = aj.px_glosa - 1;
-    float y = y0 + 9, a, ytope = ALTO - 50;
+    float y = y0 + POP_MARGEN_TOP, a, ytope = ALTO - 50;
     int fondo = nrects; /* borde + fondo: se completan al final, cuando se sabe el alto */
     nrects += 2;
-    texto("Anki: ya tenés 猫", pl, tema.info, x0 + pad, y, w - 2 * pad);
-    y += (float)pl * 1.45f + 5;
+    y += texto("Anki: ya tenés 猫", pl, tema.info, x0 + pad, y, w - 2 * pad) + POP_AVISO_GAP;
     static const struct { const char *t, *l, *p, *g[3]; int ok; } ej[2] = {
         {"猫", "ねこ", "« masu › past", {"① cat (Felis catus)", "② shamisen", "   ★ common · noun"}, 1},
         {"猫舌", "ねこじた", "", {"① sensitivity to hot food", "② person who dislikes hot food", NULL}, 0},
     };
     for (int i = 0; i < 2 && y < ytope; i++) {
-        if (i && nrects < 32) rects[nrects++] = (Rect){x0 + pad, y - 4, w - 2 * pad, 1, 0, tema.separador};
-        texto(ej[i].t, pt, tema.titulo, x0 + pad, y, 0);
+        if (i && nrects < 32) rects[nrects++] = (Rect){x0 + pad, y - POP_SEP_GAP, w - 2 * pad, 1, 0, tema.separador};
+        float alto_t = texto(ej[i].t, pt, tema.titulo, x0 + pad, y, 0);
         a = ancho_texto(ej[i].t, pt);
         char lec[64];
         snprintf(lec, sizeof lec, "【%s】", ej[i].l);
-        texto(lec, pl, tema.lectura, x0 + pad + a + 6, y + (float)pt * 1.12f - (float)pl * 1.12f, 0);
+        texto(lec, pl, tema.lectura, x0 + pad + a + 6, y + (float)pt * POP_BASE_REL - (float)pl * POP_BASE_REL, 0);
         const char *bt = ej[i].ok ? "✓ Anki" : "＋ Anki";
-        float bw = ancho_texto(bt, pl) + 14, bh = (float)pl * 1.6f, bx = x0 + w - pad - bw, by = y + ((float)pt * 1.3f - bh) / 2;
-        if (nrects < 32) rects[nrects++] = (Rect){bx, by, bw, bh, 5, ej[i].ok ? tema.boton_ok : tema.boton};
-        texto(bt, pl, tema.boton_txt, bx + 7, by + (bh - (float)pl * 1.45f) / 2, 0);
-        y += (float)pt * 1.45f;
-        if (ej[i].p[0]) {
-            texto(ej[i].p, pl, tema.proceso, x0 + pad, y, w - 2 * pad);
-            y += (float)pl * 1.45f;
-        }
+        float bw = ancho_texto(bt, pl) + 2 * POP_BTN_PAD_X, bh = (float)pl * POP_BTN_ALTO_REL;
+        float bx = x0 + w - pad - bw, by = y + ((float)pt * POP_TITULO_BTN_REL - bh) / 2;
+        if (nrects < 32) rects[nrects++] = (Rect){bx, by, bw, bh, POP_RADIO_BTN, ej[i].ok ? tema.boton_ok : tema.boton};
+        texto(bt, pl, tema.boton_txt, bx + POP_BTN_PAD_X, by + (bh - (float)pl * 1.45f) / 2, 0);
+        y += alto_t;
+        if (ej[i].p[0] && y < ytope) y += texto(ej[i].p, pl, tema.proceso, x0 + pad, y, w - 2 * pad);
         for (int k = 0; k < 3 && ej[i].g[k] && y < ytope; k++) {
             int nota = !strncmp(ej[i].g[k], "   ", 3);
-            texto(ej[i].g[k] + (nota ? 3 : 0), nota ? pl : pg, nota ? tema.nota : tema.glosa, x0 + pad + (nota ? 16 : 0),
-                  y, w - 2 * pad);
-            y += (float)(nota ? pl : pg) * 1.45f;
+            float ind = nota ? POP_NOTA_INDENT : 0;
+            y += texto(ej[i].g[k] + (nota ? 3 : 0), nota ? pl : pg, nota ? tema.nota : tema.glosa, x0 + pad + ind, y,
+                       w - 2 * pad - ind);
         }
-        y += 7;
+        y += POP_ENTRADA_GAP;
     }
-    float h = y - y0 + 3;
-    rects[fondo] = (Rect){x0 + 1.5f, y0 + 1.5f, w - 3, h - 3, 8, tema.fondo};
-    rects[fondo + 1] = (Rect){x0, y0, w, h, 9, tema.borde_fijo, 1.5f};
+    float h = y - y0 + POP_PIE_EXTRA;
+    prev_x = x0;
+    prev_y = y0;
+    prev_w = w;
+    prev_h = h;
+    rects[fondo] =
+        (Rect){x0 + POP_MARCO, y0 + POP_MARCO, w - 2 * POP_MARCO, h - 2 * POP_MARCO, POP_RADIO_FONDO, tema.fondo};
+    rects[fondo + 1] = (Rect){x0, y0, w, h, POP_RADIO_BORDE, tema.borde_fijo, POP_MARCO};
 }
 
 static void componer_ventana(void)
@@ -438,6 +447,16 @@ static void pintar(Sup *s)
     dibujo_rect(0, 0, (float)s->bw, (float)s->bh, 0, C_FONDO);
     dibujo_rect(20 * E, 88 * E, (W_FILAS - 40) * E, E, 0, C_LINEA);
     dibujo_rect((W_FILAS - 1) * E, 60 * E, E, (ALTO - 80) * E, 0, C_LINEA);
+    if (aj.opacidad < 100 && prev_w > 0 && prev_h > 0) { /* tablero detrás para que se note la opacidad */
+        float cel = 14, x0 = prev_x + 4, y0 = prev_y + 4, x1 = prev_x + prev_w - 4, y1 = prev_y + prev_h - 4;
+        for (int row = 0; y0 + row * cel < y1; row++)
+            for (int col = 0; x0 + col * cel < x1; col++)
+                if ((row + col) & 1) {
+                    float rx = x0 + col * cel, ry = y0 + row * cel;
+                    float rw = rx + cel > x1 ? x1 - rx : cel, rh = ry + cel > y1 ? y1 - ry : cel;
+                    dibujo_rect(rx * E, ry * E, rw * E, rh * E, 0, C_LINEA);
+                }
+    }
     for (int i = 0; i < nrects; i++) {
         const Rect *r = &rects[i];
         if (r->marco > 0) dibujo_marco(r->x * E, r->y * E, r->w * E, r->h * E, r->r * E, r->marco * E, r->c);
@@ -537,8 +556,69 @@ static void terminar_edicion(void)
         else snprintf(filas[era].s, filas[era].cap, "#%06x", c >> 8);                     /* normalizado */
     }
     editando = -1;
-    if (filas[era].s == aj.anki_url) listas_cargadas = 0;
+    if (filas[era].s == aj.anki_url || filas[era].s == aj.anki_clave) listas_cargadas = 0;
     guardar();
+}
+
+static void cancelar_edicion(void)
+{
+    if (editando < 0) return;
+    snprintf(filas[editando].s, filas[editando].cap, "%s", antes_edicion);
+    editando = -1;
+}
+
+/* Lee el portapapeles con wl-paste -n (sin tocar la conexión Wayland propia). */
+static void pegar_portapapeles(char *dst, size_t cap)
+{
+    int p[2];
+    if (pipe2(p, O_CLOEXEC) < 0) return;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(p[0]);
+        close(p[1]);
+        return;
+    }
+    if (pid == 0) {
+        dup2(p[1], 1);
+        int devnull = open("/dev/null", O_WRONLY);
+        if (devnull >= 0) {
+            dup2(devnull, 2);
+            close(devnull);
+        }
+        execlp("wl-paste", "wl-paste", "-n", (char *)NULL);
+        _exit(127);
+    }
+    close(p[1]);
+    char buf[256];
+    size_t n = 0;
+    ssize_t r;
+    while (n + 1 < sizeof buf && (r = read(p[0], buf + n, sizeof buf - 1 - n)) != 0) {
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        n += (size_t)r;
+    }
+    close(p[0]);
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+    }
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) return;
+    buf[n] = 0;
+    size_t l = strlen(dst);
+    for (size_t i = 0; i < n;) {
+        int nb = 1;
+        uint32_t cp = utf8_dec(buf + i, &nb);
+        if (nb < 1 || i + (size_t)nb > n) break;
+        if (cp == '\r' || cp == '\n') break; /* una sola línea */
+        if (cp >= 0x20 && cp != 0x7f) {
+            if (l + (size_t)nb >= cap) break; /* no cortar un carácter UTF-8 a la mitad */
+            memcpy(dst + l, buf + i, (size_t)nb);
+            l += (size_t)nb;
+        }
+        i += (size_t)nb;
+    }
+    dst[l] = 0;
 }
 
 static int btn_en(double x, double y)
@@ -660,13 +740,19 @@ static void p_tecla(Sup *s, uint32_t sym, const char *utf8)
     }
     const Fila *f = &filas[editando];
     size_t n = strlen(f->s);
-    if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter || sym == XKB_KEY_Escape || sym == XKB_KEY_Tab) {
+    if (sym == XKB_KEY_Escape) {
+        cancelar_edicion();
+    } else if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter || sym == XKB_KEY_Tab) {
         terminar_edicion();
+    } else if (wl_ctrl() && (sym == XKB_KEY_v || sym == XKB_KEY_V)) {
+        pegar_portapapeles(f->s, f->cap);
+    } else if (wl_ctrl() && (sym == XKB_KEY_u || sym == XKB_KEY_U)) {
+        f->s[0] = 0;
     } else if (sym == XKB_KEY_BackSpace) {
         while (n && (f->s[n - 1] & 0xC0) == 0x80) n--; /* bytes de continuación UTF-8 */
         if (n) n--;
         f->s[n] = 0;
-    } else if ((unsigned char)utf8[0] >= 0x20 && utf8[0] != 0x7f && n + strlen(utf8) < f->cap) {
+    } else if (!wl_ctrl() && (unsigned char)utf8[0] >= 0x20 && utf8[0] != 0x7f && n + strlen(utf8) < f->cap) {
         strcat(f->s, utf8);
     }
     refrescar(&ven);

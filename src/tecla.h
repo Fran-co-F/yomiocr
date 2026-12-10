@@ -9,4 +9,5 @@ int tecla_abrir(int *fds, int max);
 /* Procesa los eventos pendientes de un fd. */
 void tecla_leer(int fd);
 int tecla_shift(void);
+void tecla_soltar(void);
 #endif

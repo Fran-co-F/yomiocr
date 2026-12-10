@@ -30,4 +30,6 @@ int anki_ver(const char *termino, const char *lectura, char *err, size_t cap_err
 int anki_probar(char *msg, size_t cap);
 /* deckNames, modelNames o modelFieldNames (con modelo): hasta max nombres en out. -1 si error. */
 int anki_listar(const char *accion, const char *modelo, char (*out)[128], int max, char *err, size_t cap);
+/* Normaliza un término/campo para comparar repetidas (sin HTML, furigana, espacios; en hiragana). */
+void anki_normalizar(const char *s, char *o, size_t cap);
 #endif

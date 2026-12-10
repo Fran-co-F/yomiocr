@@ -86,6 +86,28 @@ Deconj *deconj_cargar(const char *ruta)
     return dc;
 }
 
+static void liberar_campo(Campo *c)
+{
+    for (int i = 0; i < c->n; i++) free(c->v[i]);
+    free(c->v);
+    c->v = NULL;
+    c->n = 0;
+}
+
+void deconj_liberar(Deconj *dc)
+{
+    if (!dc) return;
+    for (int i = 0; i < dc->n; i++) {
+        liberar_campo(&dc->r[i].dec_end);
+        liberar_campo(&dc->r[i].con_end);
+        liberar_campo(&dc->r[i].dec_tag);
+        liberar_campo(&dc->r[i].con_tag);
+        free(dc->r[i].detalle);
+    }
+    free(dc->r);
+    free(dc);
+}
+
 static const char *idx(const Campo *c, int i) { return c->n ? c->v[i % c->n] : NULL; }
 
 static int termina_en(const char *s, const char *suf, size_t *ls)

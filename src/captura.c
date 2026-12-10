@@ -12,6 +12,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -99,12 +100,21 @@ static int por_screencopy(struct wl_output *salida, int x, int y, int w, int h, 
     struct wl_display *d = wl_dpy();
     /* Cola propia: mientras esperamos la copia no se despachan eventos del puntero ni del atajo. */
     struct wl_event_queue *q = wl_display_create_queue(d);
+    if (!q) return -1;
     struct zwlr_screencopy_manager_v1 *mq = wl_proxy_create_wrapper(mgr);
+    if (!mq) {
+        wl_event_queue_destroy(q);
+        return -1;
+    }
     wl_proxy_set_queue((struct wl_proxy *)mq, q);
     struct zwlr_screencopy_frame_v1 *f =
         w > 0 ? zwlr_screencopy_manager_v1_capture_output_region(mq, 0, salida, x, y, w, h)
               : zwlr_screencopy_manager_v1_capture_output(mq, 0, salida);
     wl_proxy_wrapper_destroy(mq);
+    if (!f) {
+        wl_event_queue_destroy(q);
+        return -1;
+    }
     Cuadro c = {0};
     zwlr_screencopy_frame_v1_add_listener(f, &f_listener, &c);
     int v3 = wl_proxy_get_version((struct wl_proxy *)mgr) >= 3; /* antes de la v3 no hay buffer_done */
@@ -116,13 +126,15 @@ static int por_screencopy(struct wl_output *salida, int x, int y, int w, int h, 
     uint8_t *px = MAP_FAILED;
     struct wl_shm_pool *pool = NULL;
     struct wl_buffer *buf = NULL;
-    if (c.fallo || !c.hay_buffer || !c.w || !c.h || c.stride < c.w * 4) goto fin;
+    if (c.fallo || !c.hay_buffer || !c.w || !c.h || c.stride < c.w * 4 || tam == 0 || tam > INT32_MAX) goto fin;
     fd = memfd_create("yomiocr-captura", MFD_CLOEXEC);
     if (fd < 0 || ftruncate(fd, (off_t)tam) < 0) goto fin;
     px = mmap(NULL, tam, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (px == MAP_FAILED) goto fin;
     pool = wl_shm_create_pool(shm, fd, (int32_t)tam);
+    if (!pool) goto fin;
     buf = wl_shm_pool_create_buffer(pool, 0, (int32_t)c.w, (int32_t)c.h, (int32_t)c.stride, c.formato);
+    if (!buf) goto fin;
     zwlr_screencopy_frame_v1_copy(f, buf);
     while (!c.listo && !c.fallo)
         if (wl_display_dispatch_queue(d, q) < 0) c.fallo = 1;

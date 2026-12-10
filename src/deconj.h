@@ -16,6 +16,7 @@ typedef struct {
 typedef struct Deconj Deconj;
 
 Deconj *deconj_cargar(const char *ruta_json);
+void deconj_liberar(Deconj *dc);
 /* Todas las formas base posibles de texto (incluye el texto tal cual). Devuelve cuántas escribió. */
 int deconjugar(const Deconj *dc, const char *texto, Forma *out, int max);
 #endif

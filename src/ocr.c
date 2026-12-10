@@ -305,6 +305,7 @@ int ocr_reconocer(Ocr *o, const Imagen *im, Linea *l)
         a_tensor(im, l->x0, l->y0, cw, ch, nw, nh, o->tensor_rec, REC_W, REC_H);
         if (tramo(o, o->rec, o->tensor_rec, REC_W, REC_H, REC_N, l->x0, l->y0, cw, ch, nw, nh, cand, &nc)) return -1;
     } else {
+        if (!o->vrec) return -1;
         /* Ancho 32; si la columna escalada no entra en 480 de alto, se parte en tramos de 420 que se
          * pisan 64 (los caracteres repetidos en la pisada los saca la supresión de abajo). */
         float esc = (float)VREC_W / (float)cw, alto = (float)ch * esc;
@@ -326,6 +327,7 @@ int ocr_reconocer(Ocr *o, const Imagen *im, Linea *l)
         }
         for (int t = 0; t < ni; t++) {
             int sy1 = (int)lroundf(inicios[t]), sy2 = (int)lroundf(inicios[t] + tramo_orig);
+            if (sy1 < l->y0) sy1 = l->y0;
             if (sy2 > l->y1) sy2 = l->y1;
             int sh = sy2 - sy1, nh = (int)lroundf((float)sh * esc);
             if (nh > max_h) nh = max_h;

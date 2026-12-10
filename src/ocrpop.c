@@ -42,6 +42,7 @@
 #include "tema.h"
 #include "hypr.h"
 #include "ocr.h"
+#include "popup_ui.h"
 #include "tecla.h"
 #include "texto.h"
 #include "utf8.h"
@@ -92,6 +93,7 @@ static Imagen pantalla;      /* el monitor entero al apretar Shift: la imagen "p
 static int pantalla_es_captura; /* sin zona: las dos son la misma imagen y pantalla queda vacía */
 static Monitor mon;          /* monitor capturado */
 static int cap_ox, cap_oy;   /* dónde empieza la captura dentro del monitor (píxeles físicos) */
+static int cache_valida;     /* 1 si lineas[] corresponde a hash_ant/ox_ant/oy_ant/mon_ant */
 static Linea lineas[64];
 static int nlineas;
 
@@ -156,7 +158,11 @@ static void descargar_ocr(void)
     }
     ocr_cerrar(ocr);
     ocr = NULL;
+    imagen_liberar(&captura);
+    imagen_liberar(&pantalla);
+    captura.w = captura.h = pantalla.w = pantalla.h = 0;
     nlineas = 0; /* las líneas eran de una captura vieja */
+    cache_valida = 0;
     if (cfg.verbose) fprintf(stderr, "modelos descargados (%d min sin uso)\n", aj.descargar_min);
 }
 
@@ -175,8 +181,11 @@ static void proceso_legible(const char *p, char *o, size_t cap)
     }
     o[0] = 0;
     size_t k = 0;
-    for (int i = n - 1; i >= 0 && k < cap; i--)
-        k += (size_t)snprintf(o + k, cap - k, "%s%.*s", i == n - 1 ? "« " : " › ", largos[i], pasos[i]);
+    for (int i = n - 1; i >= 0 && k + 1 < cap; i--) {
+        int w = snprintf(o + k, cap - k, "%s%.*s", i == n - 1 ? "« " : " › ", largos[i], pasos[i]);
+        if (w < 0) break;
+        k += (size_t)w < cap - k ? (size_t)w : cap - k - 1;
+    }
 }
 
 static const char *texto_boton(int e)
@@ -197,7 +206,7 @@ static int nseps;
 static int componer_popup(void)
 {
     double e = popup.escala > 0 ? popup.escala : mon.escala;
-    float E = (float)e, pad = 12 * E, y = 9 * E, w = (float)aj.ancho * E - 2 * pad, a;
+    float E = (float)e, pad = POP_PAD * E, y = POP_MARGEN_TOP * E, w = (float)aj.ancho * E - 2 * pad, a;
     float limite = (float)aj.alto_max * E;
     int pt = (int)lround(aj.px_titulo * e), pl = (int)lround((aj.px_glosa - 1) * e), pg = (int)lround(aj.px_glosa * e);
     glifos.n = 0;
@@ -206,18 +215,19 @@ static int componer_popup(void)
     if (estado == FIJO && anki_on && anki_msg[0]) { /* el error de Anki, arriba y a la vista */
         char t[600];
         snprintf(t, sizeof t, "Anki: %s", anki_msg);
-        y += componer(fuente, &glifos, t, (int)strlen(t), pl, anki_msg_info ? C_INFO : C_AVISO, pad, y, w, 0, NULL) + 5 * E;
+        y += componer(fuente, &glifos, t, (int)strlen(t), pl, anki_msg_info ? C_INFO : C_AVISO, pad, y, w, 0, NULL) +
+             POP_AVISO_GAP * E;
     }
     for (int i = scroll; i < nres && y < limite; i++) {
         Entrada en = dic_entrada(&dic, res[i].entrada);
-        if (i > scroll && nseps < 64) seps[nseps++] = y - 4 * E; /* separador arriba de cada término menos el primero */
+        if (i > scroll && nseps < 64) seps[nseps++] = y - POP_SEP_GAP * E; /* separador arriba de cada término menos el primero */
         float alto_t = componer(fuente, &glifos, en.termino, (int)strlen(en.termino), pt, C_TITULO, pad, y, 0, 0, &a);
         if (en.lectura[0]) {
             char tmp[256];
             snprintf(tmp, sizeof tmp, "【%s】", en.lectura);
-            float base = y + (float)pt * 1.12f;
-            componer(fuente, &glifos, tmp, (int)strlen(tmp), pl, C_LECTURA, pad + a + 6 * E, base - (float)pl * 1.12f, 0, 0,
-                     NULL);
+            float base = y + (float)pt * POP_BASE_REL;
+            componer(fuente, &glifos, tmp, (int)strlen(tmp), pl, C_LECTURA, pad + a + 6 * E,
+                     base - (float)pl * POP_BASE_REL, 0, 0, NULL);
         }
         if (estado == FIJO && anki_on && nbotones < 16) { /* botón a la derecha del título */
             const char *t = texto_boton(anki_estado[i]);
@@ -226,13 +236,13 @@ static int componer_popup(void)
             componer(fuente, &tmpg, t, (int)strlen(t), pl, C_BOTON_TXT, 0, 0, 0, 0, &bw);
             free(tmpg.g);
             Boton *b = &botones[nbotones++];
-            b->w = bw + 14 * E;
-            b->h = (float)pl * 1.6f;
+            b->w = bw + 2 * POP_BTN_PAD_X * E;
+            b->h = (float)pl * POP_BTN_ALTO_REL;
             b->x = (float)aj.ancho * E - pad - b->w;
-            b->y = y + ((float)pt * 1.3f - b->h) / 2;
+            b->y = y + ((float)pt * POP_TITULO_BTN_REL - b->h) / 2;
             b->entrada = i;
-            componer(fuente, &glifos, t, (int)strlen(t), pl, C_BOTON_TXT, b->x + 7 * E, b->y + (b->h - (float)pl * 1.45f) / 2,
-                     0, 0, NULL);
+            componer(fuente, &glifos, t, (int)strlen(t), pl, C_BOTON_TXT, b->x + POP_BTN_PAD_X * E,
+                     b->y + (b->h - (float)pl * 1.45f) / 2, 0, 0, NULL);
         }
         y += alto_t;
         char tmp[256];
@@ -241,14 +251,14 @@ static int componer_popup(void)
         for (const char *p = en.glosa; *p && y < limite;) {
             const char *q = strchr(p, '\n');
             int l = q ? (int)(q - p) : (int)strlen(p), nota = l > 3 && !strncmp(p, "   ", 3);
-            y += componer(fuente, &glifos, p, l, nota ? pl : pg, nota ? C_NOTA : C_GLOSA, nota ? pad + 16 * E : pad, y,
-                          nota ? w - 16 * E : w, 0, NULL);
+            y += componer(fuente, &glifos, p, l, nota ? pl : pg, nota ? C_NOTA : C_GLOSA,
+                          nota ? pad + POP_NOTA_INDENT * E : pad, y, nota ? w - POP_NOTA_INDENT * E : w, 0, NULL);
             p += l + (q ? 1 : 0);
         }
-        y += 7 * E;
+        y += POP_ENTRADA_GAP * E;
     }
     if (y > limite) y = limite;
-    return (int)(y / E) + 3;
+    return (int)(y / E) + (int)POP_PIE_EXTRA;
 }
 
 static void pintar(Sup *s)
@@ -256,15 +266,17 @@ static void pintar(Sup *s)
     float E = (float)s->escala;
     /* fondo y marco por separado: si el borde fuera un rectángulo lleno debajo del fondo, la
      * opacidad del fondo mostraría el borde y no lo que hay detrás del popup */
-    dibujo_rect(1.5f * E, 1.5f * E, (float)s->bw - 3 * E, (float)s->bh - 3 * E, 8 * E, C_FONDO);
-    dibujo_marco(0, 0, (float)s->bw, (float)s->bh, 9 * E, 1.5f * E, estado == FIJO ? C_BORDE_FIJO : C_BORDE);
+    dibujo_rect(POP_MARCO * E, POP_MARCO * E, (float)s->bw - 2 * POP_MARCO * E, (float)s->bh - 2 * POP_MARCO * E,
+                POP_RADIO_FONDO * E, C_FONDO);
+    dibujo_marco(0, 0, (float)s->bw, (float)s->bh, POP_RADIO_BORDE * E, POP_MARCO * E,
+                 estado == FIJO ? C_BORDE_FIJO : C_BORDE);
     for (int i = 0; i < nbotones; i++) {
         int st = anki_estado[botones[i].entrada];
         uint32_t c = st == A_EXISTE || st == A_AGREGADA ? C_BOTON_OK : st == A_ERROR ? C_BOTON_MAL : C_BOTON;
         if (i == encima && st != A_ENVIANDO) c = st == A_EXISTE || st == A_AGREGADA ? C_BOTON_OK_ENCIMA : C_BOTON_ENCIMA;
-        dibujo_rect(botones[i].x, botones[i].y, botones[i].w, botones[i].h, 5 * E, c);
+        dibujo_rect(botones[i].x, botones[i].y, botones[i].w, botones[i].h, POP_RADIO_BTN * E, c);
     }
-    for (int k = 0; k < nseps; k++) dibujo_rect(12 * E, seps[k], (float)s->bw - 24 * E, E, 0, C_SEPARADOR);
+    for (int k = 0; k < nseps; k++) dibujo_rect(POP_PAD * E, seps[k], (float)s->bw - 2 * POP_PAD * E, E, 0, C_SEPARADOR);
     dibujo_glifos(fuente, &glifos, 0, glifos.n);
 }
 
@@ -287,8 +299,8 @@ static void mostrar(const Car *c)
 {
     double e = mon.escala;
     int mw = (int)(mon.w / e), mh = (int)(mon.h / e);
-    /* blur del compositor detrás, con el radio de las esquinas del borde (9) */
-    popup.blur = aj.blur && aj.opacidad < 100 ? 9 : 0;
+    /* blur del compositor detrás, con el radio de las esquinas del borde */
+    popup.blur = aj.blur && aj.opacidad < 100 ? (int)POP_RADIO_BORDE : 0;
     if (!popup_vivo) {
         popup.pintar = pintar;
         popup.refrescar = refrescar;
@@ -347,6 +359,7 @@ static uint64_t hash_imagen(const Imagen *im)
  * lejos de los bordes de la zona anterior se reusa: así la captura sale igual y no hay que detectar. */
 static void elegir_zona(int lx, int ly, int *zx, int *zy, int *zw, int *zh)
 {
+    static char pmon[32];
     static int px = -1, py, pw, ph;
     int mw = (int)(mon.w / mon.escala + .5), mh = (int)(mon.h / mon.escala + .5), w, h;
     if (sscanf(aj.zona, "%dx%d", &w, &h) != 2 || w < 64 || h < 64 || (w >= mw && h >= mh)) {
@@ -357,7 +370,8 @@ static void elegir_zona(int lx, int ly, int *zx, int *zy, int *zw, int *zh)
     if (w > mw) w = mw;
     if (h > mh) h = mh;
     int bx = w / 5, by = h / 5;
-    if (px >= 0 && pw == w && ph == h && lx >= px + bx && lx < px + w - bx && ly >= py + by && ly < py + h - by) {
+    if (px >= 0 && !strcmp(pmon, mon.nombre) && pw == w && ph == h && lx >= px + bx && lx < px + w - bx &&
+        ly >= py + by && ly < py + h - by) {
         *zx = px, *zy = py, *zw = w, *zh = h;
         return;
     }
@@ -366,6 +380,7 @@ static void elegir_zona(int lx, int ly, int *zx, int *zy, int *zw, int *zh)
     if (y + h > mh) y = mh - h;
     if (x < 0) x = 0;
     if (y < 0) y = 0;
+    snprintf(pmon, sizeof pmon, "%s", mon.nombre);
     *zx = px = x, *zy = py = y, *zw = pw = w, *zh = ph = h;
 }
 
@@ -384,55 +399,79 @@ static void escanear(void)
     static uint64_t hash_ant;
     int zx, zy, zw, zh;
     elegir_zona(cx - mon.x, cy - mon.y, &zx, &zy, &zw, &zh);
+    int quiere_pantalla = anki_on && (!strcmp(aj.modo_imagen, "fullscreen") || !strcmp(aj.modo_imagen, "both"));
     double t0 = ms();
-    /* Siempre el monitor entero (Anki lo puede querer); la zona se recorta en memoria. */
-    if (capturar(&mon, 0, 0, 0, 0, &pantalla)) {
-        fprintf(stderr, "no se pudo capturar la pantalla\n");
-        nlineas = 0;
-        ox_ant = -1;
-        return;
-    }
-    int w = 0, h = 0;
-    if (zw > 0) {
+    if (zw > 0 && !quiere_pantalla) {
+        /* Solo la zona: ahorra copiar y convertir todo el monitor cuando Anki no pide pantalla entera. */
+        if (capturar(&mon, zx, zy, zw, zh, &captura)) {
+            fprintf(stderr, "no se pudo capturar la pantalla\n");
+            nlineas = 0;
+            cache_valida = 0;
+            return;
+        }
         cap_ox = (int)(zx * mon.escala + .5);
         cap_oy = (int)(zy * mon.escala + .5);
-        w = (int)(zw * mon.escala + .5);
-        h = (int)(zh * mon.escala + .5);
+        imagen_liberar(&pantalla);
+        pantalla.w = pantalla.h = 0;
+        pantalla_es_captura = 1;
+    } else if (zw == 0) {
+        if (capturar(&mon, 0, 0, 0, 0, &captura)) {
+            fprintf(stderr, "no se pudo capturar la pantalla\n");
+            nlineas = 0;
+            cache_valida = 0;
+            return;
+        }
+        cap_ox = cap_oy = 0;
+        imagen_liberar(&pantalla);
+        pantalla.w = pantalla.h = 0;
+        pantalla_es_captura = 1;
+    } else {
+        /* Anki pide pantalla entera además de la zona: capturamos el monitor y recortamos en memoria. */
+        if (capturar(&mon, 0, 0, 0, 0, &pantalla)) {
+            fprintf(stderr, "no se pudo capturar la pantalla\n");
+            nlineas = 0;
+            cache_valida = 0;
+            return;
+        }
+        cap_ox = (int)(zx * mon.escala + .5);
+        cap_oy = (int)(zy * mon.escala + .5);
+        int w = (int)(zw * mon.escala + .5);
+        int h = (int)(zh * mon.escala + .5);
         if (cap_ox + w > pantalla.w) w = pantalla.w - cap_ox;
         if (cap_oy + h > pantalla.h) h = pantalla.h - cap_oy;
-        if (w < 32 || h < 32) zw = 0; /* zona vacía (no debería pasar): la pantalla entera */
-    }
-    if (zw > 0) {
-        if (captura.w != w || captura.h != h || !captura.rgb) {
-            imagen_liberar(&captura);
-            captura.rgb = malloc((size_t)w * (size_t)h * 3);
-            if (!captura.rgb) {
-                nlineas = 0;
-                ox_ant = -1;
-                return;
+        if (w < 32 || h < 32) {
+            Imagen t = captura;
+            captura = pantalla;
+            pantalla = t;
+            cap_ox = cap_oy = 0;
+            pantalla_es_captura = 1;
+        } else {
+            if (captura.w != w || captura.h != h || !captura.rgb) {
+                imagen_liberar(&captura);
+                captura.rgb = malloc((size_t)w * (size_t)h * 3);
+                if (!captura.rgb) {
+                    nlineas = 0;
+                    cache_valida = 0;
+                    return;
+                }
+                captura.w = w;
+                captura.h = h;
             }
-            captura.w = w;
-            captura.h = h;
+            for (int y = 0; y < h; y++)
+                memcpy(captura.rgb + (size_t)y * (size_t)w * 3,
+                       pantalla.rgb + ((size_t)(cap_oy + y) * (size_t)pantalla.w + (size_t)cap_ox) * 3, (size_t)w * 3);
+            pantalla_es_captura = 0;
         }
-        for (int y = 0; y < h; y++)
-            memcpy(captura.rgb + (size_t)y * (size_t)w * 3,
-                   pantalla.rgb + ((size_t)(cap_oy + y) * (size_t)pantalla.w + (size_t)cap_ox) * 3, (size_t)w * 3);
-        pantalla_es_captura = 0;
-    } else { /* sin zona: se intercambian los buffers en vez de copiar 11 MB */
-        Imagen t = captura;
-        captura = pantalla;
-        pantalla = t;
-        cap_ox = cap_oy = 0;
-        pantalla_es_captura = 1;
     }
     double t1 = ms();
     uint64_t hash = hash_imagen(&captura);
-    int igual = hash == hash_ant && cap_ox == ox_ant && cap_oy == oy_ant && !strcmp(mon.nombre, mon_ant);
+    int igual = cache_valida && hash == hash_ant && cap_ox == ox_ant && cap_oy == oy_ant && !strcmp(mon.nombre, mon_ant);
     double t2 = ms();
     if (!igual) nlineas = ocr_detectar(ocr, &captura, lineas, 64);
     hash_ant = hash;
     ox_ant = cap_ox;
     oy_ant = cap_oy;
+    cache_valida = 1;
     snprintf(mon_ant, sizeof mon_ant, "%s", mon.nombre);
     if (cfg.verbose) {
         if (igual)
@@ -552,6 +591,9 @@ static void fijar(void)
     encima = -1;
     anki_msg[0] = 0;
     anki_msg_info = 0;
+    /* Mostrar el borde fijo y los botones de inmediato, sin esperar a que AnkiConnect conteste. */
+    mostrar(NULL);
+    wl_display_flush(wl_dpy());
     if (anki_on) {
         char ya[400] = "";
         size_t k = 0;
@@ -568,16 +610,22 @@ static void fijar(void)
             if (cfg.verbose) fprintf(stderr, "Anki: %d palabras consultadas en %.0f ms\n", n, ms() - t);
             for (int i = 0; i < n; i++) {
                 anki_estado[i] = existe[i] ? A_EXISTE : A_NUEVA;
-                if (existe[i] && !strstr(ya, terms[i]) && k + strlen(terms[i]) + 8 < sizeof ya)
-                    k += (size_t)snprintf(ya + k, sizeof ya - k, "%s%s", k ? "、" : "", terms[i]);
+                if (!existe[i]) continue;
+                int dup = 0;
+                for (int j = 0; j < i; j++)
+                    if (existe[j] && !strcmp(terms[j], terms[i])) { dup = 1; break; }
+                if (!dup && k + strlen(terms[i]) + 8 < sizeof ya) {
+                    int w = snprintf(ya + k, sizeof ya - k, "%s%s", k ? "、" : "", terms[i]);
+                    if (w > 0 && (size_t)w < sizeof ya - k) k += (size_t)w;
+                }
             }
         }
         if (!anki_msg[0] && ya[0]) {
             snprintf(anki_msg, sizeof anki_msg, "ya tenés %s", ya);
             anki_msg_info = 1;
         }
+        mostrar(NULL);
     }
-    mostrar(NULL);
 }
 
 /* ¿El cursor (global, lógico) se alejó del popup fijo? Margen generoso: se puede ir en diagonal
@@ -775,7 +823,7 @@ static void abrir_config(void)
     pid_t p = fork();
     if (p == 0) {
         if (fork() == 0) {
-            execl("/proc/self/exe", "yomiocr", "-c", (char *)NULL);
+            execl("/proc/self/exe", "yomiocr", "-c", "-f", cfg.fuente, (char *)NULL);
             _exit(127);
         }
         _exit(0);
@@ -989,6 +1037,7 @@ int main(int argc, char **argv)
             if (f->revents & (POLLERR | POLLHUP | POLLNVAL)) { /* teclado desenchufado */
                 close(f->fd);
                 f->fd = -1;
+                tecla_soltar();
             }
         }
         if (fds[F_DESCARGA].revents & POLLIN) {
@@ -997,7 +1046,8 @@ int main(int argc, char **argv)
         }
         int ahora = !pausado && (tecla_shift() || shift_atajo);
         if (ahora && !antes) { /* Shift apretado: nueva captura */
-            if ((ajustes_cargar() | tema_cargar()) && popup_vivo) ocultar(); /* cambió la config o el tema */
+            /* "|" a propósito (sin cortocircuito): tema_cargar() siempre corre para releer noctalia */
+            if ((ajustes_cargar() | tema_cargar()) && popup_vivo) ocultar();
             anki_on = aj.anki;
             estado = ESCANEANDO;
             escanear();
@@ -1028,6 +1078,7 @@ int main(int argc, char **argv)
     ocultar();
     tray_cerrar();
     ocr_cerrar(ocr);
+    deconj_liberar(dc);
     imagen_liberar(&captura);
     imagen_liberar(&pantalla);
     if (codigo) wl_explicar_error();

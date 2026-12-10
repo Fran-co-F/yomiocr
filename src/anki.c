@@ -73,13 +73,15 @@ static json_object *invocar(const char *accion, json_object *params, char *err, 
         snprintf(err, cap, "dirección de AnkiConnect inválida: %s (usá una IP o localhost)", host);
         goto fin;
     }
+    struct timeval to = {4, 0};
+    if (fd >= 0) {
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &to, sizeof to);
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &to, sizeof to); /* acota también el connect() */
+    }
     if (fd < 0 || connect(fd, (struct sockaddr *)&dir, sizeof dir) < 0) {
         snprintf(err, cap, "Anki no está abierto (nadie escucha en %s:%d)", host, puerto);
         goto fin;
     }
-    struct timeval to = {4, 0};
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &to, sizeof to);
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &to, sizeof to);
     size_t largo = strlen(cuerpo);
     char cab[512];
     int nc = snprintf(cab, sizeof cab,
@@ -155,8 +157,10 @@ static json_object *campos_modelo(char *err, size_t cap)
 {
     static json_object *cache;
     static time_t cuando;
-    static char de[128], de_url[128]; /* el tipo de nota y URL de la caché */
-    if (cache && time(NULL) - cuando < 20 && !strcmp(de, aj.modelo) && !strcmp(de_url, aj.anki_url)) return cache;
+    static char de[128], de_url[128], de_clave[128]; /* el tipo de nota, URL y clave de la caché */
+    if (cache && time(NULL) - cuando < 20 && !strcmp(de, aj.modelo) && !strcmp(de_url, aj.anki_url) &&
+        !strcmp(de_clave, aj.anki_clave))
+        return cache;
     json_object *p = json_object_new_object();
     json_object_object_add(p, "modelName", json_object_new_string(aj.modelo));
     json_object *r = invocar("modelFieldNames", p, err, cap);
@@ -171,6 +175,7 @@ static json_object *campos_modelo(char *err, size_t cap)
     cuando = time(NULL);
     snprintf(de, sizeof de, "%s", aj.modelo);
     snprintf(de_url, sizeof de_url, "%s", aj.anki_url);
+    snprintf(de_clave, sizeof de_clave, "%s", aj.anki_clave);
     return cache;
 }
 
@@ -195,15 +200,32 @@ static void escapar(const char *s, char *o, size_t cap)
     o[k] = 0;
 }
 
+/* Salta <rt>...</rt> o <rp>...</rp> enteros: el texto del furigana no es parte de la palabra. */
+static const char *saltear_ruby(const char *s)
+{
+    if (s[0] != '<') return NULL;
+    const char *tag = NULL;
+    if (!strncasecmp(s, "<rt", 3) && (s[3] == '>' || s[3] == ' ' || s[3] == '\t')) tag = "</rt>";
+    else if (!strncasecmp(s, "<rp", 3) && (s[3] == '>' || s[3] == ' ' || s[3] == '\t')) tag = "</rp>";
+    if (!tag) return NULL;
+    const char *fin = strcasestr(s + 3, tag);
+    return fin ? fin + strlen(tag) : s + strlen(s);
+}
+
 /*
- * Forma "normalizada" de un campo o término, para comparar: sin etiquetas HTML, &nbsp;, furigana de
- * Anki (猫[ねこ]) ni entre paréntesis (容易 (たやす) い), sin ningún espacio (ASCII ni 　) y con
- * katakana pasado a hiragana. Así 「 容易 (たやす) い&nbsp;」 y 「容易い」 dan lo mismo.
+ * Forma "normalizada" de un campo o término, para comparar: sin etiquetas HTML ni <rt>/<rp> de
+ * <ruby>, sin &nbsp;, furigana de Anki (猫[ねこ]) ni entre paréntesis (容易 (たやす) い), sin
+ * ningún espacio (ASCII ni 　) y con katakana pasado a hiragana.
  */
-static void normalizar(const char *s, char *o, size_t cap)
+void anki_normalizar(const char *s, char *o, size_t cap)
 {
     size_t k = 0;
     while (*s && k + 5 < cap) {
+        const char *ruby = saltear_ruby(s);
+        if (ruby) {
+            s = ruby;
+            continue;
+        }
         const char *cierre = NULL;
         if (*s == '<') cierre = strchr(s, '>');
         else if (*s == '[') cierre = strchr(s, ']');
@@ -244,19 +266,31 @@ static void a_katakana(const char *s, char *o, size_t cap)
 
 /*
  * Agrega a q una forma de la palabra como regex: cada carácter escapado y, entre carácter y
- * carácter, un furigana entre paréntesis opcional (容易 (たやす) い).
+ * carácter, furigana opcional: paréntesis (容易 (たやす) い), corchetes (食[た]べる) o <ruby>/<rt>.
  */
-#define FURI "(?:\\s*[(（][^)）]*[)）]\\s*)?"
+#define FURI "(?:\\s*(?:[(（][^)）]*[)）]|\\[[^\\]]*\\]|<r[tp][^>]*>[^<]*</r[tp]>|<[^>]*>|&nbsp;)\\s*)*"
 static size_t agregar_forma(char *q, size_t k, size_t cap, const char *forma)
 {
-    for (const char *p = forma; *p && k + 64 < cap;) {
+    for (const char *p = forma; *p && k + 256 < cap;) {
         int n;
         utf8_dec(p, &n);
         if (n < 1) break;
-        if (p != forma) k += (size_t)snprintf(q + k, cap - k, "%s", FURI);
-        if (n == 1 && strchr("\\.^$|?*+()[]{}\"", *p)) q[k++] = '\\';
-        memcpy(q + k, p, (size_t)n);
-        k += (size_t)n;
+        if (p != forma) {
+            int w = snprintf(q + k, cap - k, "%s", FURI);
+            if (w < 0 || k + (size_t)w + 16 >= cap) break;
+            k += (size_t)w;
+        }
+        if (n == 1 && *p == '\\') { /* Anki desescapa \\ -> \ antes de la regex */
+            memcpy(q + k, "\\\\\\\\", 4);
+            k += 4;
+        } else if (n == 1 && *p == '"') {
+            memcpy(q + k, "\\\"", 2);
+            k += 2;
+        } else {
+            if (n == 1 && strchr(".^$|?*+()[]{}", *p)) q[k++] = '\\';
+            memcpy(q + k, p, (size_t)n);
+            k += (size_t)n;
+        }
         p += n;
     }
     q[k] = 0;
@@ -284,20 +318,21 @@ static int buscar(const char *const *term, const char *const *lect, int n, int *
         return -1;
     }
     char campo_e[128], mazo_e[512], forma[512], kata[512];
-    static char q[24000];
+    static char q[32768];
     escapar(campo, campo_e, sizeof campo_e);
     size_t k = 0;
     if (aj.alcance_mazo) {
         escapar(aj.mazo, mazo_e, sizeof mazo_e);
         k += (size_t)snprintf(q, sizeof q, "\"deck:%s\" ", mazo_e);
     }
-    k += (size_t)snprintf(q + k, sizeof q - k, "\"%s:re:^(?:\\s|&nbsp;|<[^>]*>)*%s(?:", campo_e, FURI);
+    k += (size_t)snprintf(q + k, sizeof q - k, "\"%s:re:^%s(?:", campo_e, FURI);
     int primero = 1;
-    for (int i = 0; i < n && k + 2000 < sizeof q; i++) {
+    for (int i = 0; i < n && k + 2500 < sizeof q; i++) {
         const char *formas[2] = {term[i], lect[i]};
         for (int f = 0; f < 2; f++) {
             if (!formas[f] || !formas[f][0]) continue;
-            normalizar(formas[f], forma, sizeof forma); /* en hiragana */
+            anki_normalizar(formas[f], forma, sizeof forma); /* en hiragana */
+            if (!forma[0]) continue;
             a_katakana(forma, kata, sizeof kata);
             const char *v[2] = {forma, kata};
             for (int m = 0; m < 2; m++) {
@@ -308,7 +343,7 @@ static int buscar(const char *const *term, const char *const *lect, int n, int *
             }
         }
     }
-    k += (size_t)snprintf(q + k, sizeof q - k, ")%s(?:\\[[^\\]]*\\])?(?:\\s|&nbsp;|<[^>]*>)*$\"", FURI);
+    snprintf(q + k, sizeof q - k, ")%s$\"", FURI);
     if (primero) return 0; /* nada que buscar */
 
     json_object *p = json_object_new_object();
@@ -329,8 +364,8 @@ static int buscar(const char *const *term, const char *const *lect, int n, int *
     static char nt[64][512], nl[64][512];
     if (n > 64) n = 64;
     for (int i = 0; i < n; i++) {
-        normalizar(term[i] ? term[i] : "", nt[i], sizeof nt[i]);
-        normalizar(lect[i] ? lect[i] : "", nl[i], sizeof nl[i]);
+        anki_normalizar(term[i] ? term[i] : "", nt[i], sizeof nt[i]);
+        anki_normalizar(lect[i] ? lect[i] : "", nl[i], sizeof nl[i]);
     }
     if (ids) *ids = json_object_new_array();
     for (size_t a = 0; json_object_is_type(info, json_type_array) && a < json_object_array_length(info); a++) {
@@ -339,7 +374,7 @@ static int buscar(const char *const *term, const char *const *lect, int n, int *
             !json_object_object_get_ex(f, "value", &v) || !json_object_object_get_ex(nota, "noteId", &id))
             continue;
         char val[1024];
-        normalizar(json_object_get_string(v), val, sizeof val);
+        anki_normalizar(json_object_get_string(v), val, sizeof val);
         for (int i = 0; i < n; i++)
             if (!strcmp(val, nt[i]) || (nl[i][0] && !strcmp(val, nl[i]))) {
                 existe[i] = 1;

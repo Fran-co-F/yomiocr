@@ -58,3 +58,4 @@ void tecla_leer(int fd)
 }
 
 int tecla_shift(void) { return shift_izq || shift_der; }
+void tecla_soltar(void) { shift_izq = shift_der = 0; }

@@ -5,7 +5,8 @@ LDLIBS  = $(shell pkg-config --libs $(PKGS)) -ljpeg -lm
 
 PREFIX ?= $(HOME)/.local
 DATOS   = $(PREFIX)/share/yomiocr
-NOCTALIA = $(or $(XDG_CONFIG_HOME),$(HOME)/.config)/noctalia
+CONFDIR = $(or $(XDG_CONFIG_HOME),$(HOME)/.config)
+NOCTALIA = $(CONFDIR)/noctalia
 
 # onnxruntime: la del sistema si está (Arch: pacman -S onnxruntime-cpu). Si no, poné
 # libonnxruntime.so.1 (de https://github.com/microsoft/onnxruntime/releases, o la de un venv de
@@ -84,7 +85,9 @@ endif
 	install -Dm644 noctalia/plantilla.ini $(DATOS)/noctalia.ini
 	@# noctalia 5: plantilla de usuario (solo si noctalia está configurado en esta cuenta)
 	if [ -d $(NOCTALIA) ]; then \
-	  sed 's|"$$XDG_DATA_HOME/yomiocr/noctalia.ini"|"$(DATOS)/noctalia.ini"|' noctalia/yomiocr.toml > $(NOCTALIA)/yomiocr.toml; \
+	  sed -e 's|"$$XDG_DATA_HOME/yomiocr/noctalia.ini"|"$(DATOS)/noctalia.ini"|' \
+	      -e 's|"$$XDG_CONFIG_HOME/yomiocr/noctalia.ini"|"$(CONFDIR)/yomiocr/noctalia.ini"|' \
+	      noctalia/yomiocr.toml > $(NOCTALIA)/yomiocr.toml; \
 	fi
 
 uninstall:
@@ -97,4 +100,10 @@ uninstall:
 clean:
 	rm -rf build yomipop yomiocr
 
-.PHONY: all clean install uninstall modelos diccionario
+test: | build
+	$(CC) -std=gnu11 -O1 -g -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address,undefined -fno-omit-frame-pointer \
+	  -Isrc tests/test_core.c src/tema.c src/anki.c src/deconj.c src/dic.c src/buscar.c \
+	  $(shell pkg-config --cflags --libs json-c) -ljpeg -lm -o build/test_core
+	./build/test_core
+
+.PHONY: all clean install uninstall modelos diccionario test

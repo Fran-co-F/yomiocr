@@ -46,6 +46,7 @@ static Sup *sobre; /* superficie bajo el mouse */
 
 #define MAX_SALIDAS 8
 static struct {
+    uint32_t id;
     struct wl_output *o;
     char nombre[32];
 } salidas[MAX_SALIDAS];
@@ -116,8 +117,10 @@ static void actualizar_blur(Sup *s)
         for (int i = 0; i < r; i++) {
             double dy = r - i - 0.5;
             int in = (int)ceil(r - sqrt((double)r * r - dy * dy));
-            wl_region_add(rg, in, i, w - 2 * in, 1);
-            wl_region_add(rg, in, h - 1 - i, w - 2 * in, 1);
+            if (w > 2 * in) {
+                wl_region_add(rg, in, i, w - 2 * in, 1);
+                wl_region_add(rg, in, h - 1 - i, w - 2 * in, 1);
+            }
         }
         ext_background_effect_surface_v1_set_blur_region(s->be, rg);
         wl_region_destroy(rg);
@@ -189,14 +192,20 @@ void sup_input(Sup *s, int recibe)
     }
 }
 
-void sup_crear(Sup *s, struct wl_output *salida, uint32_t anclas, int w, int h, double escala)
+/* Limpia el estado interno de Sup preservando solo la configuración del dueño. */
+static void sup_reset_interno(Sup *s)
 {
     void (*pintar)(Sup *) = s->pintar, (*refr)(Sup *) = s->refrescar;
-    int blur = s->blur; /* lo elige el dueño, como pintar/refrescar */
+    int blur = s->blur;
     memset(s, 0, sizeof *s);
     s->pintar = pintar;
     s->refrescar = refr;
     s->blur = blur;
+}
+
+void sup_crear(Sup *s, struct wl_output *salida, uint32_t anclas, int w, int h, double escala)
+{
+    sup_reset_interno(s);
     s->escala = escala;
     s->wl = wl_compositor_create_surface(compositor);
     wl_surface_set_user_data(s->wl, s); /* para saber qué Sup es en los eventos del puntero */
@@ -239,12 +248,7 @@ static const struct xdg_wm_base_listener wm_listener = {wm_ping};
 
 void sup_ventana(Sup *s, const char *titulo, int w, int h)
 {
-    void (*pintar)(Sup *) = s->pintar, (*refr)(Sup *) = s->refrescar;
-    int blur = s->blur; /* lo elige el dueño, como pintar/refrescar */
-    memset(s, 0, sizeof *s);
-    s->pintar = pintar;
-    s->refrescar = refr;
-    s->blur = blur;
+    sup_reset_interno(s);
     s->escala = 1;
     s->w = w;
     s->h = h;
@@ -280,12 +284,7 @@ void sup_destruir(Sup *s)
     if (s->wl) wl_surface_destroy(s->wl);
     if (sobre == s) sobre = NULL;
     if (foco == s) foco = NULL;
-    void (*pintar)(Sup *) = s->pintar, (*refr)(Sup *) = s->refrescar;
-    int blur = s->blur; /* lo elige el dueño, como pintar/refrescar */
-    memset(s, 0, sizeof *s);
-    s->pintar = pintar;
-    s->refrescar = refr;
-    s->blur = blur;
+    sup_reset_interno(s);
 }
 
 /* ---------- puntero: se reenvía al programa junto con la Sup ---------- */
@@ -398,6 +397,11 @@ static const struct wl_keyboard_listener k_listener = {
     .keymap = k_keymap, .enter = k_enter, .leave = k_leave, .key = k_key, .modifiers = k_mods, .repeat_info = k_repeat,
 };
 
+int wl_ctrl(void)
+{
+    return xestado && xkb_state_mod_name_is_active(xestado, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0;
+}
+
 static void seat_caps(void *d, struct wl_seat *s, uint32_t caps)
 {
     (void)d;
@@ -405,10 +409,23 @@ static void seat_caps(void *d, struct wl_seat *s, uint32_t caps)
         puntero = wl_seat_get_pointer(s);
         wl_pointer_add_listener(puntero, &p_listener, NULL);
         if (formas) forma_dev = wp_cursor_shape_manager_v1_get_pointer(formas, puntero);
+    } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && puntero) {
+        if (forma_dev) {
+            wp_cursor_shape_device_v1_destroy(forma_dev);
+            forma_dev = NULL;
+        }
+        wl_pointer_release(puntero);
+        puntero = NULL;
+        sobre = NULL;
+        forma_actual = -1;
     }
     if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !teclado && cb->tecla) {
         teclado = wl_seat_get_keyboard(s);
         wl_keyboard_add_listener(teclado, &k_listener, NULL);
+    } else if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && teclado) {
+        wl_keyboard_release(teclado);
+        teclado = NULL;
+        foco = NULL;
     }
 }
 static void seat_name(void *d, struct wl_seat *s, const char *n) { (void)d; (void)s; (void)n; }
@@ -418,8 +435,12 @@ static const struct wl_seat_listener seat_listener = {seat_caps, seat_name};
 
 static void o_name(void *d, struct wl_output *o, const char *nombre)
 {
-    (void)o;
-    snprintf(salidas[(intptr_t)d].nombre, sizeof salidas[0].nombre, "%s", nombre);
+    (void)d;
+    for (int i = 0; i < nsalidas; i++)
+        if (salidas[i].o == o) {
+            snprintf(salidas[i].nombre, sizeof salidas[i].nombre, "%s", nombre);
+            return;
+        }
 }
 static void o_geometry(void *d, struct wl_output *o, int32_t x, int32_t y, int32_t pw, int32_t ph, int32_t sp,
                        const char *mk, const char *md, int32_t t)
@@ -472,8 +493,10 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t id, const char *
         seat = wl_registry_bind(r, id, &wl_seat_interface, ver < 5 ? ver : 5);
         wl_seat_add_listener(seat, &seat_listener, NULL);
     } else if (!strcmp(iface, wl_output_interface.name) && nsalidas < MAX_SALIDAS && ver >= 4) {
+        salidas[nsalidas].id = id;
         salidas[nsalidas].o = wl_registry_bind(r, id, &wl_output_interface, 4);
-        wl_output_add_listener(salidas[nsalidas].o, &o_listener, (void *)(intptr_t)nsalidas);
+        salidas[nsalidas].nombre[0] = 0;
+        wl_output_add_listener(salidas[nsalidas].o, &o_listener, NULL);
         nsalidas++;
     } else if (!strcmp(iface, zwlr_layer_shell_v1_interface.name))
         layer_shell = wl_registry_bind(r, id, &zwlr_layer_shell_v1_interface, ver < 4 ? ver : 4);
@@ -498,7 +521,17 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t id, const char *
     else if (!strcmp(iface, hyprland_global_shortcuts_manager_v1_interface.name))
         atajos = wl_registry_bind(r, id, &hyprland_global_shortcuts_manager_v1_interface, 1);
 }
-static void reg_remove(void *d, struct wl_registry *r, uint32_t id) { (void)d; (void)r; (void)id; }
+static void reg_remove(void *d, struct wl_registry *r, uint32_t id)
+{
+    (void)d; (void)r;
+    for (int i = 0; i < nsalidas; i++)
+        if (salidas[i].id == id) {
+            wl_output_release(salidas[i].o);
+            memmove(&salidas[i], &salidas[i + 1], sizeof salidas[0] * (size_t)(nsalidas - 1 - i));
+            nsalidas--;
+            return;
+        }
+}
 static const struct wl_registry_listener reg_listener = {reg_global, reg_remove};
 
 void wl_explicar_error(void)

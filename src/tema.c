@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "tema.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,16 +23,19 @@ typedef struct {
 int tema_color(const char *s, uint32_t *c)
 {
     if (!s) return -1;
-    while (*s == ' ') s++;
+    while (*s == ' ' || *s == '\t') s++;
     if (*s == '#') s++;
-    if (strlen(s) < 6) return -1;
-    char *fin;
-    char h[7];
-    memcpy(h, s, 6);
-    h[6] = 0;
-    unsigned long v = strtoul(h, &fin, 16);
-    if (*fin) return -1;
-    *c = ((uint32_t)v << 8) | 0xffu;
+    uint32_t v = 0;
+    for (int i = 0; i < 6; i++) {
+        unsigned char ch = (unsigned char)s[i];
+        if (!isxdigit(ch)) return -1;
+        uint32_t d = ch <= '9' ? (uint32_t)(ch - '0') : (uint32_t)((ch | 0x20) - 'a' + 10);
+        v = (v << 4) | d;
+    }
+    const char *r = s + 6;
+    while (*r == ' ' || *r == '\t' || *r == '\r' || *r == '\n') r++;
+    if (*r) return -1;
+    *c = (v << 8) | 0xffu;
     return 0;
 }
 

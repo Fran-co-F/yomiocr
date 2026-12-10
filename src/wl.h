@@ -67,6 +67,8 @@ int wl_atajo(const char *app_id, const char *id, const char *descripcion, void (
 
 /* Forma del cursor sobre nuestras superficies: 0 flecha, 1 mano (botón), 2 texto. */
 void wl_cursor(int forma);
+/* 1 si Control está apretado (para atajos en ventanas xdg-shell, como Ctrl+V / Ctrl+U). */
+int wl_ctrl(void);
 
 /* Si la conexión se cayó, explica por qué (error de protocolo, compositor cerrado...). */
 void wl_explicar_error(void);
