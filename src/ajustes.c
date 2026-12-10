@@ -14,7 +14,7 @@
 #include "wl.h"
 
 Ajustes aj = {
-    .px_titulo = 22, .px_glosa = 15, .ancho = 460, .alto_max = 560, .max_resultados = 10, .descargar_min = 5,
+    .px_titulo = 22, .px_glosa = 15, .ancho = 460, .alto_max = 560, .max_resultados = 10, .descargar_min = 5, .zona = "1280x720",
     .anki = 0, .anki_url = "http://127.0.0.1:8765", .mazo = "Default", .modelo = "Basic",
     .c_palabra = "Front", .c_significado = "Back", .modo_imagen = "paragraph", .etiquetas = "yomiocr",
     .duplicados = 0, .alcance_mazo = 1,
@@ -39,6 +39,8 @@ typedef struct {
 
 static const char *const modos[] = {"paragraph", "fullscreen", "both", NULL};
 static const char *const modos_n[] = {"la línea", "la pantalla", "las dos", NULL};
+static const char *const zonas[] = {"pantalla", "1920x1080", "1280x720", "960x540", NULL};
+static const char *const zonas_n[] = {"toda la pantalla", "grande (1920×1080)", "media (1280×720)", "chica (960×540)", NULL};
 static const char *const alcances[] = {"1", "0", NULL};
 static const char *const alcances_n[] = {"en el mazo", "en toda la colección", NULL};
 
@@ -50,6 +52,7 @@ static const Fila filas[] = {
     {"alto_max", "Alto máximo del popup", "px", NUM, 0, &aj.alto_max, 200, 1200, 40},
     {"resultados", "Entradas como máximo", "", NUM, 0, &aj.max_resultados, 1, 20, 1},
     {"descargar_min", "Descargar el OCR sin uso tras", "min", NUM, 0, &aj.descargar_min, 0, 60, 1},
+    {"zona", "Zona que se lee", "", OPCION, 0, S(zona), .valores = zonas, .nombres = zonas_n},
 
     {"anki", "Botones de Anki", "", SINO, 1, &aj.anki},
     {"anki_url", "AnkiConnect", "", TEXTO, 1, S(anki_url)},

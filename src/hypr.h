@@ -7,6 +7,7 @@ typedef struct {
     int x, y;      /* posición en el layout global, en píxeles lógicos */
     int w, h;      /* resolución física */
     double escala;
+    int transform; /* 0 = sin rotar ni espejar */
 } Monitor;
 
 /* Posición del cursor en coordenadas lógicas globales. 0 si salió bien. */

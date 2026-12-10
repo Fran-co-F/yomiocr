@@ -46,6 +46,8 @@ typedef struct {
 int wl_iniciar(const WlPuntero *puntero);
 struct wl_display *wl_dpy(void);
 struct wl_output *wl_salida(const char *nombre); /* NULL = que elija el compositor */
+struct wl_shm *wl_shm_(void);                            /* NULL si no hay */
+struct zwlr_screencopy_manager_v1 *wl_screencopy(void);  /* NULL si el compositor no lo ofrece */
 
 void sup_crear(Sup *s, struct wl_output *salida, uint32_t anclas, int w, int h, double escala);
 /* Ventana normal de tamaño fijo w × h lógicos (la de configuración). */

@@ -14,6 +14,7 @@
 #include "hyprland-global-shortcuts-v1-client-protocol.h"
 #include "texto.h"
 #include "viewporter-client-protocol.h"
+#include "wlr-screencopy-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
 static struct wl_display *dpy;
@@ -48,6 +49,11 @@ static struct {
 static int nsalidas;
 
 struct wl_display *wl_dpy(void) { return dpy; }
+
+static struct wl_shm *shm;
+static struct zwlr_screencopy_manager_v1 *screencopy;
+struct wl_shm *wl_shm_(void) { return shm; }
+struct zwlr_screencopy_manager_v1 *wl_screencopy(void) { return screencopy; }
 
 struct wl_output *wl_salida(const char *nombre)
 {
@@ -431,7 +437,11 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t id, const char *
     else if (!strcmp(iface, xdg_wm_base_interface.name)) {
         wm = wl_registry_bind(r, id, &xdg_wm_base_interface, 1);
         xdg_wm_base_add_listener(wm, &wm_listener, NULL);
-    } else if (!strcmp(iface, hyprland_global_shortcuts_manager_v1_interface.name))
+    } else if (!strcmp(iface, wl_shm_interface.name))
+        shm = wl_registry_bind(r, id, &wl_shm_interface, 1);
+    else if (!strcmp(iface, zwlr_screencopy_manager_v1_interface.name))
+        screencopy = wl_registry_bind(r, id, &zwlr_screencopy_manager_v1_interface, ver < 3 ? ver : 3);
+    else if (!strcmp(iface, hyprland_global_shortcuts_manager_v1_interface.name))
         atajos = wl_registry_bind(r, id, &hyprland_global_shortcuts_manager_v1_interface, 1);
 }
 static void reg_remove(void *d, struct wl_registry *r, uint32_t id) { (void)d; (void)r; (void)id; }

@@ -20,7 +20,7 @@ ORT_LIBS   = -L$(ORT_DIR) -lonnxruntime -Wl,-rpath,'$$ORIGIN/../lib/yomiocr':$(O
 ORT_PROPIA = 1
 endif
 
-PROTOS  = wlr-layer-shell-unstable-v1 xdg-shell fractional-scale-v1 viewporter hyprland-global-shortcuts-v1 \
+PROTOS  = wlr-layer-shell-unstable-v1 wlr-screencopy-unstable-v1 xdg-shell fractional-scale-v1 viewporter hyprland-global-shortcuts-v1 \
           cursor-shape-v1 tablet-unstable-v2
 PROTO_H = $(PROTOS:%=build/%-client-protocol.h)
 PROTO_O = $(PROTOS:%=build/%-protocol.o)

@@ -84,6 +84,7 @@ enum { INACTIVO, ESCANEANDO, FIJO } estado;
 
 static Imagen captura;       /* última captura del monitor (resolución física) */
 static Monitor mon;          /* monitor capturado */
+static int cap_ox, cap_oy;   /* dónde empieza la captura dentro del monitor (píxeles físicos) */
 static Linea lineas[64];
 static int nlineas;
 
@@ -290,7 +291,8 @@ static void mostrar(const Car *c)
     sup_input(&popup, estado == FIJO);
     int alto = componer_popup();
     if (c) {
-        int x0 = (int)(c->x0 / e), x1 = (int)(c->x1 / e), y0 = (int)(c->y0 / e), y1 = (int)(c->y1 / e);
+        int x0 = (int)((c->x0 + cap_ox) / e), x1 = (int)((c->x1 + cap_ox) / e), y0 = (int)((c->y0 + cap_oy) / e),
+            y1 = (int)((c->y1 + cap_oy) / e);
         if (hit_linea >= 0 && lineas[hit_linea].vertical) {
             popup_x = x1 + 8; /* a la derecha de la columna; si no entra, a la izquierda */
             if (popup_x + aj.ancho > mw - 4) popup_x = x0 - 8 - aj.ancho;
@@ -318,6 +320,47 @@ static void mostrar(const Car *c)
 
 /* ---------- escaneo ---------- */
 
+/* Hash rápido de la captura: si no cambió desde el último Shift, las líneas (ya reconocidas) sirven. */
+static uint64_t hash_imagen(const Imagen *im)
+{
+    uint64_t h = 1469598103934665603ULL ^ ((uint64_t)im->w << 32 | (uint64_t)im->h);
+    size_t n = (size_t)im->w * (size_t)im->h * 3, i = 0;
+    for (; i + 8 <= n; i += 8) {
+        uint64_t v;
+        memcpy(&v, im->rgb + i, 8);
+        h = (h ^ v) * 0x100000001b3ULL;
+        h ^= h >> 29;
+    }
+    for (; i < n; i++) h = (h ^ im->rgb[i]) * 0x100000001b3ULL;
+    return h;
+}
+
+/* Zona a capturar (lógica, relativa al monitor). Se centra en el mouse, pero si el mouse sigue
+ * lejos de los bordes de la zona anterior se reusa: así la captura sale igual y no hay que detectar. */
+static void elegir_zona(int lx, int ly, int *zx, int *zy, int *zw, int *zh)
+{
+    static int px = -1, py, pw, ph;
+    int mw = (int)(mon.w / mon.escala + .5), mh = (int)(mon.h / mon.escala + .5), w, h;
+    if (sscanf(aj.zona, "%dx%d", &w, &h) != 2 || w < 64 || h < 64 || (w >= mw && h >= mh)) {
+        *zx = *zy = *zw = *zh = 0; /* pantalla entera */
+        px = -1;
+        return;
+    }
+    if (w > mw) w = mw;
+    if (h > mh) h = mh;
+    int bx = w / 5, by = h / 5;
+    if (px >= 0 && pw == w && ph == h && lx >= px + bx && lx < px + w - bx && ly >= py + by && ly < py + h - by) {
+        *zx = px, *zy = py, *zw = w, *zh = h;
+        return;
+    }
+    int x = lx - w / 2, y = ly - h / 2;
+    if (x + w > mw) x = mw - w;
+    if (y + h > mh) y = mh - h;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    *zx = px = x, *zy = py = y, *zw = pw = w, *zh = ph = h;
+}
+
 static void escanear(void)
 {
     ocultar();
@@ -328,16 +371,37 @@ static void escanear(void)
         return;
     }
     if (asegurar_ocr()) return;
+    static char mon_ant[32];
+    static int ox_ant = -1, oy_ant;
+    static uint64_t hash_ant;
+    int zx, zy, zw, zh;
+    elegir_zona(cx - mon.x, cy - mon.y, &zx, &zy, &zw, &zh);
     double t0 = ms();
-    if (capturar(mon.nombre, &captura)) {
-        fprintf(stderr, "grim falló\n");
+    if (capturar(&mon, zx, zy, zw, zh, &captura)) {
+        fprintf(stderr, "no se pudo capturar la pantalla\n");
+        nlineas = 0;
+        ox_ant = -1;
         return;
     }
+    cap_ox = (int)(zx * mon.escala + .5);
+    cap_oy = (int)(zy * mon.escala + .5);
     double t1 = ms();
-    nlineas = ocr_detectar(ocr, &captura, lineas, 64);
-    if (cfg.verbose)
-        fprintf(stderr, "captura %s %dx%d: %.0f ms, detección: %.0f ms, %d líneas\n", mon.nombre, captura.w, captura.h,
-                t1 - t0, ms() - t1, nlineas);
+    uint64_t h = hash_imagen(&captura);
+    int igual = h == hash_ant && cap_ox == ox_ant && cap_oy == oy_ant && !strcmp(mon.nombre, mon_ant);
+    double t2 = ms();
+    if (!igual) nlineas = ocr_detectar(ocr, &captura, lineas, 64);
+    hash_ant = h;
+    ox_ant = cap_ox;
+    oy_ant = cap_oy;
+    snprintf(mon_ant, sizeof mon_ant, "%s", mon.nombre);
+    if (cfg.verbose) {
+        if (igual)
+            fprintf(stderr, "captura %s %dx%d+%d+%d: %.0f ms, sin cambios (hash %.1f ms): %d líneas ya detectadas\n",
+                    mon.nombre, captura.w, captura.h, cap_ox, cap_oy, t1 - t0, t2 - t1, nlineas);
+        else
+            fprintf(stderr, "captura %s %dx%d+%d+%d: %.0f ms, detección: %.0f ms, %d líneas\n", mon.nombre, captura.w,
+                    captura.h, cap_ox, cap_oy, t1 - t0, ms() - t2, nlineas);
+    }
     hit_linea = hit_car = -1;
 }
 
@@ -371,7 +435,7 @@ static int buscar_car(int x, int y, int *li, int *ci)
 /* (cx, cy): cursor en coordenadas lógicas globales, como las da Hyprland. */
 static void seguir_mouse(int cx, int cy)
 {
-    int x = (int)((cx - mon.x) * mon.escala), y = (int)((cy - mon.y) * mon.escala);
+    int x = (int)((cx - mon.x) * mon.escala) - cap_ox, y = (int)((cy - mon.y) * mon.escala) - cap_oy;
     int li, ci;
     int hay = buscar_car(x, y, &li, &ci);
     if (cfg.verbose) { /* una línea por cambio, no 60 por segundo */

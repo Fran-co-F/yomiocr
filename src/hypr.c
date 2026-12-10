@@ -82,7 +82,8 @@ int hypr_monitor_en(int x, int y, Monitor *m)
         c.y = entero(o, "y");
         c.w = entero(o, "width");
         c.h = entero(o, "height");
-        if (entero(o, "transform") & 1) { /* monitor rotado 90°/270° */
+        c.transform = entero(o, "transform");
+        if (c.transform & 1) { /* monitor rotado 90°/270° */
             int t = c.w;
             c.w = c.h;
             c.h = t;
