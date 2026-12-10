@@ -19,7 +19,7 @@ int dic_abrir(Dic *d, const char *ruta)
     }
     void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
-    if (m == MAP_FAILED || st.st_size < 28 || memcmp(m, "YDX1", 4)) {
+    if (m == MAP_FAILED || st.st_size < 28 || (memcmp(m, "YDX1", 4) && memcmp(m, "YDF1", 4))) {
         fprintf(stderr, "%s: no es un índice YDX1\n", ruta);
         if (m != MAP_FAILED) munmap(m, (size_t)st.st_size);
         return -1;
@@ -41,6 +41,7 @@ int dic_abrir(Dic *d, const char *ruta)
     d->refs = (const uint32_t *)(d->base + h[3]);
     d->entradas = (const uint32_t *)(d->base + h[4]);
     d->strings = (const char *)(d->base + h[5]);
+    d->frecuencias = !memcmp(m, "YDF1", 4);
     return 0;
 }
 

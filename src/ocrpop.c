@@ -78,9 +78,12 @@ static struct {
 
 /* ---------- estado ---------- */
 
-static Dic dics[MAX_DICS];      /* los activos, en orden de prioridad */
+static Dic dics[MAX_DICS];      /* los activos de palabras, en orden de prioridad */
 static char dnombre[MAX_DICS][64];
 static int ndics;
+static Dic freqs[MAX_DICS];     /* los activos de frecuencias (JPDB...): etiquetas bajo la palabra */
+static char fnombre[MAX_DICS][64];
+static int nfreqs;
 static long long dics_ver = -1; /* versión de la lista cargada (diccionarios.h) */
 static const char *dic_fijo;    /* -d: un solo .ydx, sin la lista */
 static Deconj *dc;
@@ -240,6 +243,31 @@ static float seps[64]; /* y (en píxeles del buffer) de las líneas que separan 
 static int nseps;
 
 /* Compone el contenido en glifos y devuelve el alto lógico. */
+/* Etiquetas de frecuencia (rectángulos de fondo; el texto va en glifos). */
+typedef struct { float x, y, w, h; } Chip;
+static Chip chips[32];
+static int nchips;
+
+/* La frecuencia de la palabra p en el diccionario de frecuencias f: la de su misma lectura, o si no
+ * una sin lectura. NULL si no está. */
+static const char *frecuencia_de(const Dic *f, Entrada p)
+{
+    const uint32_t *refs;
+    uint32_t n = dic_buscar(f, p.termino, &refs);
+    const char *sin = NULL;
+    /* la lectura de la palabra: si el término es solo kana, el importador la deja vacía */
+    const char *lp = p.lectura[0] ? p.lectura : p.termino;
+    for (uint32_t j = 0; j < n; j++) {
+        Entrada e = dic_entrada(f, refs[j]);
+        if (!e.lectura[0]) {
+            if (!sin) sin = e.glosa;
+        } else if (!strcmp(e.lectura, lp)) {
+            return e.glosa;
+        }
+    }
+    return sin;
+}
+
 /* Copia s en o recortada con "…" para que entre en max píxeles a tamaño px. */
 static void recortar_a_ancho(const char *s, int px, float max, char *o, size_t cap)
 {
@@ -268,6 +296,7 @@ static int componer_popup(void)
     glifos.n = 0;
     nbotones = 0;
     nseps = 0;
+    nchips = 0;
     if (!ndics) { /* si no, Shift no mostraría nada y no se entendería por qué */
         const char *t = "No hay diccionarios activos: agregá uno en la configuración (clic en el ícono de la bandeja).";
         y += componer(fuente, &glifos, t, (int)strlen(t), pl, C_AVISO, pad, y, w, 0, NULL);
@@ -306,6 +335,30 @@ static int componer_popup(void)
                      b->y + (b->h - (float)pl * 1.45f) / 2, 0, 0, NULL);
         }
         y += alto_t;
+        /* frecuencias: "JPDB 4101" como etiquetas, cortando renglón si no entran */
+        float cx = pad, ch = (float)pl * 1.35f;
+        int hubo = 0;
+        for (int f = 0; f < nfreqs && nchips < 32; f++) {
+            const char *v = frecuencia_de(&freqs[f], en);
+            if (!v) continue;
+            char t[160];
+            float an;
+            snprintf(t, sizeof t, "%s %s", fnombre[f], v);
+            Glifos tmpg = {0};
+            componer(fuente, &tmpg, t, (int)strlen(t), pl, 0, 0, 0, 0, 0, &an);
+            free(tmpg.g);
+            float cw = an + 12 * E;
+            if (cx > pad && cx + cw > pad + w) { /* no entra: renglón nuevo */
+                y += ch + 4 * E;
+                cx = pad;
+            }
+            chips[nchips++] = (Chip){cx, y + 2 * E, cw, ch};
+            componer(fuente, &glifos, t, (int)strlen(t), pl, C_GLOSA, cx + 6 * E, y + 2 * E + (ch - (float)pl * 1.45f) / 2,
+                     0, 0, NULL);
+            cx += cw + 6 * E;
+            hubo = 1;
+        }
+        if (hubo) y += ch + 7 * E;
         char tmp[256];
         proceso_legible(res[grupos[i].m[0]].proceso, tmp, sizeof tmp);
         if (tmp[0]) y += componer(fuente, &glifos, tmp, (int)strlen(tmp), pl, C_PROCESO, pad, y, w, 0, NULL);
@@ -347,6 +400,7 @@ static void pintar(Sup *s)
         if (i == encima && st != A_ENVIANDO) c = st == A_EXISTE || st == A_AGREGADA ? C_BOTON_OK_ENCIMA : C_BOTON_ENCIMA;
         dibujo_rect(botones[i].x, botones[i].y, botones[i].w, botones[i].h, POP_RADIO_BTN * E, c);
     }
+    for (int k = 0; k < nchips; k++) dibujo_rect(chips[k].x, chips[k].y, chips[k].w, chips[k].h, 4 * E, C_SEPARADOR);
     for (int k = 0; k < nseps; k++) dibujo_rect(POP_PAD * E, seps[k], (float)s->bw - 2 * POP_PAD * E, E, 0, C_SEPARADOR);
     dibujo_glifos(fuente, &glifos, 0, glifos.n);
 }
@@ -1030,7 +1084,8 @@ static int una_instancia(const char *nombre)
 static void cargar_diccionarios(void)
 {
     for (int i = 0; i < ndics; i++) dic_cerrar(&dics[i]);
-    ndics = 0;
+    for (int i = 0; i < nfreqs; i++) dic_cerrar(&freqs[i]);
+    ndics = nfreqs = 0;
     if (dic_fijo) {
         if (!dic_abrir(&dics[0], dic_fijo)) {
             snprintf(dnombre[0], sizeof dnombre[0], "%s", dic_fijo);
@@ -1043,6 +1098,13 @@ static void cargar_diccionarios(void)
     int n = dics_leer(l, MAX_DICS);
     for (int i = 0; i < n; i++)
         if (l[i].activo && !dic_abrir(&dics[ndics], l[i].ruta)) {
+            if (dics[ndics].frecuencias) { /* va a la otra lista */
+                freqs[nfreqs] = dics[ndics];
+                dics_nombre_corto(l[i].nombre, fnombre[nfreqs], sizeof fnombre[nfreqs]);
+                nfreqs++;
+                memset(&dics[ndics], 0, sizeof dics[ndics]);
+                continue;
+            }
             dics_nombre_corto(l[i].nombre, dnombre[ndics], sizeof dnombre[ndics]);
             ndics++;
         }
@@ -1229,6 +1291,7 @@ int main(int argc, char **argv)
     ocr_cerrar(ocr);
     deconj_liberar(dc);
     for (int i = 0; i < ndics; i++) dic_cerrar(&dics[i]);
+    for (int i = 0; i < nfreqs; i++) dic_cerrar(&freqs[i]);
     imagen_liberar(&captura);
     imagen_liberar(&pantalla);
     if (codigo) wl_explicar_error();

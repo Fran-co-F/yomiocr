@@ -102,6 +102,8 @@ static void test_deconj(void)
     deconj_liberar(dc);
 }
 
+static const char *magia = "YDX1"; /* "YDF1": de frecuencias */
+
 /* Escribe un .ydx mínimo (formato de tools/importar.py): cada término es su propia clave. */
 static void ydx_escribir(const char *ruta, int n, const char *const *term, const char *const *glosa, const int32_t *punt)
 {
@@ -120,7 +122,7 @@ static void ydx_escribir(const char *ruta, int n, const char *const *term, const
                        28 + 16u * (uint32_t)n + 24u * (uint32_t)n};
     FILE *f = fopen(ruta, "wb");
     assert(f);
-    fwrite("YDX1", 1, 4, f);
+    fwrite(magia, 1, 4, f);
     fwrite(cab, 4, 6, f);
     for (int i = 0; i < n; i++) {
         uint32_t k[3] = {ost[i][0], (uint32_t)i, 1};
@@ -163,6 +165,20 @@ static void test_varios_dics(const char *dir)
     Dic inv[2] = {ds[1], ds[0]};
     n = buscar(inv, 2, dc, "猫", r, 16);
     assert(n == 2 && r[0].dic == 0 && !strcmp(dic_entrada(&inv[0], r[0].entrada).glosa, "cat B"));
+    assert(!ds[0].frecuencias);
+    /* uno de frecuencias: mismo formato, otra marca */
+    char rf[600];
+    snprintf(rf, sizeof rf, "%s/f.ydx", dir);
+    const char *tf[] = {"猫"}, *gf[] = {"1834"};
+    int32_t pf[] = {1834};
+    magia = "YDF1";
+    ydx_escribir(rf, 1, tf, gf, pf);
+    magia = "YDX1";
+    Dic fq;
+    assert(!dic_abrir(&fq, rf) && fq.frecuencias);
+    const uint32_t *refs;
+    assert(dic_buscar(&fq, "猫", &refs) == 1 && !strcmp(dic_entrada(&fq, refs[0]).glosa, "1834"));
+    dic_cerrar(&fq);
     /* sin diccionarios: nada, sin romperse */
     assert(buscar(ds, 0, dc, "猫", r, 16) == 0);
     dic_cerrar(&ds[0]);

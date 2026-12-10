@@ -284,6 +284,7 @@ static char antes_edicion[256]; /* para cancelar con Escape o volver atrás un c
 static DicInfo dl[MAX_DICS];
 static int ndl, borrar_pend = -1;
 static uint32_t dl_entradas[MAX_DICS];
+static int dl_freq[MAX_DICS]; /* de frecuencias (JPDB...): no tienen definiciones */
 static double dl_mb[MAX_DICS];
 static char estado_dic[600];
 static int dic_bien = -1;
@@ -301,8 +302,10 @@ static void recargar_dics(void)
         Dic d = {0};
         dl_entradas[i] = 0;
         dl_mb[i] = 0;
+        dl_freq[i] = 0;
         if (!dic_abrir(&d, dl[i].ruta)) {
             dl_entradas[i] = d.nentradas;
+            dl_freq[i] = d.frecuencias;
             dl_mb[i] = (double)d.tam / 1e6;
             dic_cerrar(&d);
         }
@@ -318,19 +321,20 @@ static void guardar_dics(void)
     recargar_dics();
 }
 
+/* Cuántos diccionarios activos de palabras (los de frecuencias no cuentan: no tienen definiciones). */
 static int activos(void)
 {
     int n = 0;
-    for (int i = 0; i < ndl; i++) n += dl[i].activo;
+    for (int i = 0; i < ndl; i++) n += dl[i].activo && !dl_freq[i];
     return n;
 }
 
-/* Índice en dl del n-ésimo diccionario activo (0 si no hay tantos). */
-static int activo_n(int n)
+/* Índice en dl del n-ésimo activo de palabras (o de frecuencias), -1 si no hay tantos. */
+static int activo_n(int n, int freq)
 {
     for (int i = 0; i < ndl; i++)
-        if (dl[i].activo && n-- == 0) return i;
-    return 0;
+        if (dl[i].activo && dl_freq[i] == freq && n-- == 0) return i;
+    return -1;
 }
 
 /* Nombre de archivo para el índice: el del .zip con solo letras, números, - y _ ("[Bilingual]
@@ -614,6 +618,16 @@ static void componer_vista(void)
         if (nrects < 32) rects[nrects++] = (Rect){bx, by, bw, bh, POP_RADIO_BTN, ej[i].ok ? tema.boton_ok : tema.boton};
         texto(bt, pl, tema.boton_txt, bx + POP_BTN_PAD_X, by + (bh - (float)pl * 1.45f) / 2, 0);
         y += alto_t;
+        int fq = activo_n(0, 1);
+        if (fq >= 0 && y < ytope) { /* etiqueta de frecuencia, como en el popup */
+            char dn[64], t[96];
+            dics_nombre_corto(dl[fq].nombre, dn, sizeof dn);
+            snprintf(t, sizeof t, "%s %d", dn, i ? 15234 : 1834);
+            float cw = ancho_texto(t, pl) + 12, ch = (float)pl * 1.35f;
+            if (nrects < 32) rects[nrects++] = (Rect){x0 + pad, y + 2, cw, ch, 4, tema.separador};
+            texto(t, pl, tema.glosa, x0 + pad + 6, y + 2 + (ch - (float)pl * 1.45f) / 2, 0);
+            y += ch + 7;
+        }
         if (ej[i].p[0] && y < ytope) y += texto(ej[i].p, pl, tema.proceso, x0 + pad, y, w - 2 * pad);
         /* con más de un diccionario activo, cada bloque de definiciones dice de cuál sale (como en el
          * popup): el primer ejemplo muestra dos diccionarios, el segundo uno */
@@ -621,7 +635,7 @@ static void componer_vista(void)
         for (int b = 0; b < bloques && y < ytope; b++) {
             if (activos() > 1) {
                 char dn[64];
-                dics_nombre_corto(dl[activo_n(b)].nombre, dn, sizeof dn);
+                dics_nombre_corto(dl[activo_n(b, 0)].nombre, dn, sizeof dn);
                 if (b) y += POP_SEP_GAP;
                 y += texto(dn, pl, tema.nota, x0 + pad, y, w - 2 * pad);
             }
@@ -661,6 +675,8 @@ static void componer_dics(void)
         texto_caja(dl[i].nombre, 15, dl[i].activo ? C_TXT : C_TENUE, 20 + bh + 10, y + 6, xb - 190 - (20 + bh + 10), 0);
         char info[96];
         if (borrar_pend == i) snprintf(info, sizeof info, "¿borrar? tocá × otra vez");
+        else if (dl_freq[i])
+            snprintf(info, sizeof info, "frecuencias · %u mil", (dl_entradas[i] + 500) / 1000);
         else if (dl_entradas[i] >= 10000)
             snprintf(info, sizeof info, "%u mil entradas · %.0f MB", (dl_entradas[i] + 500) / 1000, dl_mb[i]);
         else if (dl_mb[i] < 1) snprintf(info, sizeof info, "%u entradas · %.0f KB", dl_entradas[i], dl_mb[i] * 1000);
@@ -683,8 +699,7 @@ static void componer_dics(void)
     } else if (estado_dic[0]) {
         snprintf(m, sizeof m, "%s", estado_dic);
     } else {
-        snprintf(m, sizeof m, "De Yomitan (.zip). El de arriba va primero; con varios activos, el popup dice de "
-                              "cuál sale cada definición.");
+        snprintf(m, sizeof m, "De Yomitan (.zip): de palabras o de frecuencias (JPDB...). El de arriba va primero.");
     }
     texto(m, 13, color, 232, y + 2, W_FILAS - 252);
 }

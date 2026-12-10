@@ -6,6 +6,8 @@ mapea en memoria (mmap) y busca con búsqueda binaria: no hay parseo al arrancar
 
 Uso: importar.py salida.ydx dic1.zip [dic2.zip ...]
 Al terminar escribe en stdout "TITULO\t<título del diccionario>" (lo usa la configuración).
+Los diccionarios de frecuencias (term_meta_bank con "freq", como JPDB) dan un índice "YDF1" con el
+mismo formato: cada entrada es una frecuencia (glosa = el texto a mostrar, puntaje = el valor).
 
 Formato (little endian, todo u32):
   cabecera: magic "YDX1", n_claves, n_entradas, off_claves, off_refs, off_entradas, off_strings
@@ -116,6 +118,24 @@ def tiene_kanji(s):
     return any(0x3400 <= ord(c) <= 0x9FFF or 0xF900 <= ord(c) <= 0xFAFF for c in s)
 
 
+def frecuencia(dato):
+    """(lectura, valor, texto) de una fila "freq" de term_meta_bank (los varios formatos de Yomitan)."""
+    lectura = None
+    if isinstance(dato, dict) and "frequency" in dato:
+        lectura, dato = dato.get("reading"), dato["frequency"]
+    if isinstance(dato, dict):
+        valor = dato.get("value")
+        texto_ = dato.get("displayValue")
+    else:
+        valor, texto_ = dato, None
+    try:
+        valor = int(valor)
+    except (TypeError, ValueError):
+        m = re.match(r"\d+", str(valor or texto_ or ""))
+        valor = int(m.group(0)) if m else 0
+    return lectura or "", valor, str(texto_ if texto_ is not None else valor)
+
+
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
@@ -124,6 +144,7 @@ def main():
     claves = defaultdict(list)    # superficie -> [índices de entrada]
 
     titulos = []
+    tipo = None  # "palabras" o "frecuencias": no se mezclan en un mismo índice
     for ndic, ruta in enumerate(zips):
         try:
             zf = zipfile.ZipFile(ruta)
@@ -132,9 +153,20 @@ def main():
         with zf:
             nombres = sorted((n for n in zf.namelist() if re.search(r"(^|/)term_bank_\d+\.json$", n)),
                              key=lambda n: int(re.search(r"(\d+)\.json$", n).group(1)))
+            metas = sorted(n for n in zf.namelist() if re.search(r"(^|/)term_meta_bank_\d+\.json$", n))
+            freqs = []  # (término, lectura, valor, texto)
             if not nombres:
-                sys.exit(f"{ruta.rsplit('/', 1)[-1]}: no es un diccionario de palabras de Yomitan "
-                         "(los de kanji o de frecuencias no sirven)")
+                for nom in metas:
+                    for fila in json.load(zf.open(nom)):
+                        if len(fila) >= 3 and fila[1] == "freq":
+                            freqs.append((fila[0],) + frecuencia(fila[2]))
+                if not freqs:
+                    sys.exit(f"{ruta.rsplit('/', 1)[-1]}: no es un diccionario de palabras ni de frecuencias de "
+                             "Yomitan (los de kanji o de acento no sirven)")
+            este = "frecuencias" if freqs else "palabras"
+            if tipo and tipo != este:
+                sys.exit("no se pueden juntar diccionarios de palabras y de frecuencias en un mismo índice")
+            tipo = este
             titulo = None
             indices = [n for n in zf.namelist() if re.search(r"(^|/)index\.json$", n)]
             try:  # puede estar en una subcarpeta, como los term_bank
@@ -142,6 +174,10 @@ def main():
             except (KeyError, ValueError, AttributeError):
                 pass
             titulos.append(str(titulo).strip() if titulo else re.sub(r"\.zip$", "", ruta.rsplit("/", 1)[-1]))
+            for (termino, lectura, valor, texto_) in freqs:
+                idx = len(entradas)
+                entradas.append((termino, lectura if lectura != termino else "", "", texto_, valor, ndic))
+                claves[termino].append(idx)
             grupos = defaultdict(list)
             sueltas = 0
             for nom in nombres:
@@ -202,7 +238,8 @@ def main():
     off_entradas = off_refs + len(refs)
     off_strings = off_entradas + len(tabla_entradas)
     with open(salida, "wb") as f:
-        f.write(b"YDX1" + struct.pack("<6I", len(orden), len(entradas), off_claves, off_refs,
+        # YDF1: mismo formato, pero cada entrada es una frecuencia (glosa = lo que se muestra, puntaje = valor)
+        f.write((b"YDF1" if tipo == "frecuencias" else b"YDX1") + struct.pack("<6I", len(orden), len(entradas), off_claves, off_refs,
                                       off_entradas, off_strings))
         f.write(tabla_claves)
         f.write(refs)

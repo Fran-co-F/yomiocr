@@ -19,6 +19,7 @@ typedef struct {
     const uint32_t *refs;
     const uint32_t *entradas; /* nentradas × 6 */
     const char *strings;
+    int frecuencias; /* "YDF1": cada entrada es una frecuencia (glosa = texto, puntaje = valor) */
 } Dic;
 
 int dic_abrir(Dic *d, const char *ruta);
