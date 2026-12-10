@@ -431,7 +431,7 @@ static void hover(double lx, double ly)
     if (off == hover_off) return;
     hover_off = off;
     scroll = 0;
-    nres = off >= 0 ? buscar(&dic, dc, linea + off, res, cfg.max_resultados) : 0;
+    nres = off >= 0 ? buscar(&dic, 1, dc, linea + off, res, cfg.max_resultados) : 0;
     hover_largo = nres ? res[0].largo : 0;
     sup_pintar(&barra);
     mostrar_popup();

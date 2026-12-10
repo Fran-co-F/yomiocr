@@ -42,6 +42,7 @@
 #include "tema.h"
 #include "hypr.h"
 #include "ocr.h"
+#include "diccionarios.h"
 #include "popup_ui.h"
 #include "tecla.h"
 #include "texto.h"
@@ -77,7 +78,11 @@ static struct {
 
 /* ---------- estado ---------- */
 
-static Dic dic;
+static Dic dics[MAX_DICS];      /* los activos, en orden de prioridad */
+static char dnombre[MAX_DICS][64];
+static int ndics;
+static long long dics_ver = -1; /* versión de la lista cargada (diccionarios.h) */
+static const char *dic_fijo;    /* -d: un solo .ydx, sin la lista */
 static Deconj *dc;
 static Fuente *fuente;
 static Ocr *ocr;             /* NULL mientras los modelos están descargados */
@@ -103,6 +108,7 @@ static int offs[OCR_MAX_CARS + 1];        /* offset en bytes de cada carácter d
 
 static Resultado res[64];
 static int nres, scroll;
+static Entrada entrada_de(int i) { return dic_entrada(&dics[res[i].dic], res[i].entrada); }
 enum { A_NADA, A_NUEVA, A_EXISTE, A_AGREGADA, A_ERROR, A_ENVIANDO };
 static int anki_estado[64];
 
@@ -219,7 +225,7 @@ static int componer_popup(void)
              POP_AVISO_GAP * E;
     }
     for (int i = scroll; i < nres && y < limite; i++) {
-        Entrada en = dic_entrada(&dic, res[i].entrada);
+        Entrada en = entrada_de(i);
         if (i > scroll && nseps < 64) seps[nseps++] = y - POP_SEP_GAP * E; /* separador arriba de cada término menos el primero */
         float alto_t = componer(fuente, &glifos, en.termino, (int)strlen(en.termino), pt, C_TITULO, pad, y, 0, 0, &a);
         if (en.lectura[0]) {
@@ -247,7 +253,19 @@ static int componer_popup(void)
         y += alto_t;
         char tmp[256];
         proceso_legible(res[i].proceso, tmp, sizeof tmp);
-        if (tmp[0]) y += componer(fuente, &glifos, tmp, (int)strlen(tmp), pl, C_PROCESO, pad, y, w, 0, NULL);
+        /* con más de un diccionario: de cuál sale, y al lado la deconjugación */
+        float xp = pad, alto_p = 0;
+        if (ndics > 1) {
+            const char *dn = dnombre[res[i].dic];
+            float an;
+            alto_p = componer(fuente, &glifos, dn, (int)strlen(dn), pl, C_NOTA, pad, y, 0, 0, &an);
+            xp += an + 8 * E;
+        }
+        if (tmp[0]) {
+            float h = componer(fuente, &glifos, tmp, (int)strlen(tmp), pl, C_PROCESO, xp, y, w - (xp - pad), 0, NULL);
+            if (h > alto_p) alto_p = h;
+        }
+        y += alto_p;
         for (const char *p = en.glosa; *p && y < limite;) {
             const char *q = strchr(p, '\n');
             int l = q ? (int)(q - p) : (int)strlen(p), nota = l > 3 && !strncmp(p, "   ", 3);
@@ -546,7 +564,7 @@ static void seguir_mouse(int cx, int cy)
         return;
     }
     double t = ms();
-    nres = buscar(&dic, dc, texto_linea + offs[ci], res, aj.max_resultados);
+    nres = buscar(dics, ndics, dc, texto_linea + offs[ci], res, aj.max_resultados);
     if (cfg.verbose) fprintf(stderr, "búsqueda \"%s\": %.2f ms, %d resultados\n", texto_linea + offs[ci], ms() - t, nres);
     scroll = 0;
     memset(anki_estado, 0, sizeof anki_estado);
@@ -603,8 +621,8 @@ static void fijar(void)
         const char *terms[64], *lects[64];
         int existe[64], n = nres < 64 ? nres : 64;
         for (int i = 0; i < n; i++) {
-            terms[i] = dic_entrada(&dic, res[i].entrada).termino;
-            lects[i] = dic_entrada(&dic, res[i].entrada).lectura;
+            terms[i] = entrada_de(i).termino;
+            lects[i] = entrada_de(i).lectura;
         }
         double t = ms();
         if (anki_existen(terms, lects, n, existe, anki_msg, sizeof anki_msg)) { /* Anki cerrado o mal configurado */
@@ -655,7 +673,7 @@ static void html_escapar(const char *s, size_t n, char *o, size_t cap)
 
 static void agregar_a_anki(int i)
 {
-    Entrada en = dic_entrada(&dic, res[i].entrada);
+    Entrada en = entrada_de(i);
     /* Significado: una <li> por acepción, sin el número (la lista ya numera). */
     char sig[8192] = "<ol>", esc[2048];
     size_t k = strlen(sig);
@@ -773,13 +791,13 @@ static void p_button(Sup *s, uint32_t b, int apretado)
     if (e == A_ENVIANDO) return;
     anki_msg_info = 0; /* lo que salga de este clic es error, salvo el "ya la tenés" */
     if (e == A_EXISTE || e == A_AGREGADA) {
-        if (anki_ver(dic_entrada(&dic, res[ent].entrada).termino, dic_entrada(&dic, res[ent].entrada).lectura, anki_msg,
+        if (anki_ver(entrada_de(ent).termino, entrada_de(ent).lectura, anki_msg,
                      sizeof anki_msg) == 0)
             anki_msg[0] = 0;
     } else {
         /* Antes de agregar, ¿ya la tenés? (salvo que se permitan repetidas) */
-        const char *term = dic_entrada(&dic, res[ent].entrada).termino;
-        int r = aj.duplicados ? 0 : anki_existe(term, dic_entrada(&dic, res[ent].entrada).lectura, anki_msg, sizeof anki_msg);
+        const char *term = entrada_de(ent).termino;
+        int r = aj.duplicados ? 0 : anki_existe(term, entrada_de(ent).lectura, anki_msg, sizeof anki_msg);
         if (r < 0) {
             anki_estado[ent] = A_ERROR;
             fprintf(stderr, "Anki: %s\n", anki_msg);
@@ -855,26 +873,6 @@ static void senal(int s) { (void)s; salir = 1; }
 /* ---------- archivos ---------- */
 
 /* Busca datos en ~/.local/share/yomiocr, al lado del ejecutable (data/) y en /usr/share/yomiocr. */
-static int ruta_datos(const char *nombre, char *o, size_t cap)
-{
-    char exe[PATH_MAX];
-    ssize_t l = readlink("/proc/self/exe", exe, sizeof exe - 1);
-    exe[l > 0 ? l : 0] = 0;
-    const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
-    char c[3][PATH_MAX];
-    if (xdg && xdg[0]) snprintf(c[0], sizeof c[0], "%s/yomiocr/%s", xdg, nombre);
-    else snprintf(c[0], sizeof c[0], "%s/.local/share/yomiocr/%s", home ? home : ".", nombre);
-    snprintf(c[1], sizeof c[1], "%s/data/%s", dirname(exe), nombre);
-    snprintf(c[2], sizeof c[2], "/usr/share/yomiocr/%s", nombre);
-    for (int i = 0; i < 3; i++)
-        if (!access(c[i], R_OK) && strlen(c[i]) < cap) {
-            memcpy(o, c[i], strlen(c[i]) + 1);
-            return 0;
-        }
-    fprintf(stderr, "no encuentro %s (buscado en %s, %s y %s)\n", nombre, c[0], c[1], c[2]);
-    return -1;
-}
-
 /* Los modelos: los de meikipop (caché de huggingface) o los bajados con «make modelos». */
 static int modelo(const char *repo, const char *archivo, char *o, size_t cap)
 {
@@ -889,7 +887,7 @@ static int modelo(const char *repo, const char *archivo, char *o, size_t cap)
     if (ok) return 0;
     char rel[256];
     snprintf(rel, sizeof rel, "modelos/%s", archivo);
-    return ruta_datos(rel, o, cap);
+    return datos_ruta(rel, o, cap);
 }
 
 /* Una sola instancia: dos registrarían el mismo atajo y Hyprland cerraría la segunda. */
@@ -909,9 +907,35 @@ static int una_instancia(const char *nombre)
 
 /* ---------- main ---------- */
 
+/* Abre los diccionarios activos de la lista (o el de -d). */
+static void cargar_diccionarios(void)
+{
+    for (int i = 0; i < ndics; i++) dic_cerrar(&dics[i]);
+    ndics = 0;
+    if (dic_fijo) {
+        if (!dic_abrir(&dics[0], dic_fijo)) {
+            snprintf(dnombre[0], sizeof dnombre[0], "%s", dic_fijo);
+            ndics = 1;
+        }
+        return;
+    }
+    dics_ver = dics_version();
+    DicInfo l[MAX_DICS];
+    int n = dics_leer(l, MAX_DICS);
+    for (int i = 0; i < n; i++)
+        if (l[i].activo && !dic_abrir(&dics[ndics], l[i].ruta)) {
+            dics_nombre_corto(l[i].nombre, dnombre[ndics], sizeof dnombre[ndics]);
+            ndics++;
+        }
+    if (cfg.verbose || !ndics)
+        fprintf(stderr, ndics ? "%d diccionario(s) activo(s)\n"
+                              : "sin diccionarios activos: agregá uno en yomiocr -c, pestaña Diccionarios\n",
+                ndics);
+}
+
 int main(int argc, char **argv)
 {
-    char ruta_dic[PATH_MAX], ruta_reglas[PATH_MAX];
+    char ruta_reglas[PATH_MAX];
     const char *pd = NULL, *prueba_arg = NULL;
     int o, config = 0;
     while ((o = getopt(argc, argv, "d:f:vt:ch")) != -1) {
@@ -938,11 +962,8 @@ int main(int argc, char **argv)
         return 1;
     }
     ajustes_cargar();
-    if (!pd) {
-        if (ruta_datos("jitendex.ydx", ruta_dic, sizeof ruta_dic)) return 1;
-        pd = ruta_dic;
-    }
-    if (ruta_datos("deconjugator.json", ruta_reglas, sizeof ruta_reglas) ||
+    dic_fijo = pd;
+    if (datos_ruta("deconjugator.json", ruta_reglas, sizeof ruta_reglas) ||
         modelo("meiki.text.detect.v0", "meiki.text.detect.v0.1.960x544.onnx", ruta_det, sizeof ruta_det) ||
         modelo("meiki.txt.recognition.v0", "meiki.text.rec.v0.960x32.onnx", ruta_rec, sizeof ruta_rec))
         return 1;
@@ -950,7 +971,8 @@ int main(int argc, char **argv)
         ruta_vrec[0] = 0; /* no es obligatorio: sin él, solo texto horizontal */
         fprintf(stderr, "(texto vertical deshabilitado: corré make modelos para bajar el modelo)\n");
     }
-    if (dic_abrir(&dic, pd) || !(dc = deconj_cargar(ruta_reglas)) || !(fuente = fuente_abrir(cfg.fuente)) ||
+    cargar_diccionarios();
+    if ((dic_fijo && !ndics) || !(dc = deconj_cargar(ruta_reglas)) || !(fuente = fuente_abrir(cfg.fuente)) ||
         wl_iniciar(&puntero))
         return 1;
     tema_cargar();
@@ -1051,6 +1073,11 @@ int main(int argc, char **argv)
         if (ahora && !antes) { /* Shift apretado: nueva captura */
             /* "|" a propósito (sin cortocircuito): tema_cargar() siempre corre para releer noctalia */
             if ((ajustes_cargar() | tema_cargar()) && popup_vivo) ocultar();
+            if (!dic_fijo && dics_version() != dics_ver) { /* se cambió la lista en la configuración */
+                if (popup_vivo) ocultar();
+                nres = 0;
+                cargar_diccionarios();
+            }
             anki_on = aj.anki;
             estado = ESCANEANDO;
             escanear();
@@ -1082,6 +1109,7 @@ int main(int argc, char **argv)
     tray_cerrar();
     ocr_cerrar(ocr);
     deconj_liberar(dc);
+    for (int i = 0; i < ndics; i++) dic_cerrar(&dics[i]);
     imagen_liberar(&captura);
     imagen_liberar(&pantalla);
     if (codigo) wl_explicar_error();

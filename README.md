@@ -7,7 +7,8 @@ definición al lado de la palabra; al soltar Shift el popup queda fijo y podés 
 
 - OCR local con los modelos de [meikiocr](https://github.com/rtr46/meikiocr) sobre onnxruntime:
   texto horizontal y vertical (縦書き).
-- Diccionarios de Yomitan (probado con Jitendex) y deconjugación con las reglas de meikipop.
+- Diccionarios de Yomitan (probado con Jitendex), varios a la vez y con prioridad, que se agregan
+  desde la configuración; deconjugación con las reglas de meikipop.
 - Anki vía AnkiConnect: agrega notas con lectura, definiciones, oración e imagen, y avisa qué
   palabras del popup ya tenés (aunque estén guardadas en kana, con furigana o con HTML alrededor).
 - Ventana de configuración con vista previa; colores propios o los de [noctalia](https://github.com/noctalia-dev/noctalia)
@@ -24,6 +25,8 @@ definición al lado de la palabra; al soltar Shift el popup queda fijo y podés 
 - Bibliotecas: `wayland`, EGL/GLES2 (`libglvnd`/Mesa), `freetype2`, `harfbuzz`, `fontconfig`,
   `json-c`, `libxkbcommon`, `libsystemd` (bandeja por D-Bus), `libjpeg`; `wayland-scanner` para
   compilar.
+- `python3` (para importar diccionarios) y `xdg-desktop-portal` con un backend que tenga selector
+  de archivos (GTK, KDE...), para elegir el `.zip` desde la configuración.
 - **onnxruntime** (API en C). En Arch: `pacman -S onnxruntime-cpu`. Si tu distribución no lo trae,
   poné `libonnxruntime.so.1` (de las [releases oficiales](https://github.com/microsoft/onnxruntime/releases)
   o de un venv de Python con `onnxruntime`) en `third_party/onnxruntime/lib/`.
@@ -40,9 +43,13 @@ En Arch:
 ## Instalar
 
     make
-    make diccionario DIC=~/Descargas/jitendex-yomitan.zip   # cualquier diccionario de Yomitan (.zip)
     make modelos     # baja los modelos de OCR (no hace falta si ya usás meikipop)
     make install     # en ~/.local (PREFIX=... para otro lugar)
+
+Después, en `yomiocr -c`, pestaña *Diccionarios*, «Agregar diccionario…» y elegí un diccionario de
+Yomitan en `.zip` (por ejemplo [Jitendex](https://jitendex.org)). También se puede dejar uno
+instalado desde la terminal con `make diccionario DIC=~/Descargas/jitendex-yomitan.zip` antes de
+`make install`.
 
 `make uninstall` lo saca. Si usás noctalia 5, `make install` también deja la plantilla de colores
 (ver *Colores*).
@@ -74,6 +81,12 @@ Y que arranque con la sesión (`yomiocr` queda en la bandeja del sistema).
 - **Zona que se lee**: por defecto el OCR mira 1280×720 alrededor del mouse (lee mejor la letra
   chica); para líneas muy largas conviene «toda la pantalla». Si la pantalla no cambió desde el
   último Shift, no se vuelve a detectar.
+- **Diccionarios** (pestaña *Diccionarios*): agregar (selector de archivos del sistema por
+  `xdg-desktop-portal`; la importación corre aparte, Jitendex tarda unos 15 s), activar o desactivar,
+  ordenar (el de arriba aparece primero en el popup) y borrar. Con más de uno activo, el popup dice
+  de qué diccionario sale cada definición. Los cambios se toman en el próximo Shift. Los índices
+  quedan en `~/.local/share/yomiocr/diccionarios/` y la lista en `~/.config/yomiocr/diccionarios.ini`.
+  Sirven los diccionarios de palabras (no los de kanji ni los de frecuencias).
 - **Anki**: URL, clave (apiKey), mazo, tipo de nota, campos, imagen (la línea, la pantalla o las dos),
   etiquetas y repetidas, desde la pestaña *Anki*. Si existe `~/.config/meikipop/config.ini`, la
   primera vez se importa su sección `[Anki]`. La oración que va a Anki se corta antes de los bloques
@@ -102,8 +115,10 @@ Hyprland), EGL + GLES2 con texto propio (HarfBuzz + FreeType en un atlas), y la 
 | `src/ocr.c` | onnxruntime: preproceso, detección, reconocimiento horizontal y vertical (puerto de meikiocr) |
 | `src/captura.c` | `wlr-screencopy` a memoria compartida; `grim` de respaldo |
 | `src/tema.c` | colores a partir de una paleta con roles (Material / noctalia) |
+| `src/diccionarios.c` | la lista de diccionarios (orden, activos) compartida por el popup y la configuración |
+| `src/portal.c` | selector de archivos por `xdg-desktop-portal` (D-Bus), sin toolkit |
 | `src/deconj.c` | deconjugación (puerto de la de meikipop, mismo `deconjugator.json`) |
-| `src/buscar.c`, `src/dic.c` | coincidencia más larga sobre un índice `.ydx` mapeado en memoria |
+| `src/buscar.c`, `src/dic.c` | coincidencia más larga sobre índices `.ydx` mapeados en memoria, en varios diccionarios |
 | `src/hypr.c`, `src/tecla.c` | IPC de Hyprland; Shift por evdev como respaldo |
 | `tools/importar.py` | convierte diccionarios de Yomitan al índice `.ydx` |
 | `src/main.c` | `yomipop`, el primer prototipo: popup para líneas que llegan por stdin (`make yomipop`) |

@@ -44,6 +44,12 @@ int dic_abrir(Dic *d, const char *ruta)
     return 0;
 }
 
+void dic_cerrar(Dic *d)
+{
+    if (d->base) munmap((void *)d->base, d->tam);
+    memset(d, 0, sizeof *d);
+}
+
 uint32_t dic_buscar(const Dic *d, const char *clave, const uint32_t **refs)
 {
     uint32_t lo = 0, hi = d->nclaves;

@@ -22,6 +22,7 @@ typedef struct {
 } Dic;
 
 int dic_abrir(Dic *d, const char *ruta);
+void dic_cerrar(Dic *d);
 /* Devuelve la cantidad de entradas para la clave exacta y deja en *refs sus índices. */
 uint32_t dic_buscar(const Dic *d, const char *clave, const uint32_t **refs);
 Entrada dic_entrada(const Dic *d, uint32_t i);

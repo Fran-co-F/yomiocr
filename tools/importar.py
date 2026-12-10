@@ -5,6 +5,7 @@ Convierte uno o más diccionarios Yomitan (.zip) en un índice binario que yomip
 mapea en memoria (mmap) y busca con búsqueda binaria: no hay parseo al arrancar.
 
 Uso: importar.py salida.ydx dic1.zip [dic2.zip ...]
+Al terminar escribe en stdout "TITULO\t<título del diccionario>" (lo usa la configuración).
 
 Formato (little endian, todo u32):
   cabecera: magic "YDX1", n_claves, n_entradas, off_claves, off_refs, off_entradas, off_strings
@@ -116,10 +117,24 @@ def main():
     entradas = []                 # (termino, lectura, reglas, glosa, puntaje, dic)
     claves = defaultdict(list)    # superficie -> [índices de entrada]
 
+    titulos = []
     for ndic, ruta in enumerate(zips):
-        with zipfile.ZipFile(ruta) as zf:
+        try:
+            zf = zipfile.ZipFile(ruta)
+        except (OSError, zipfile.BadZipFile) as e:
+            sys.exit(f"{ruta.rsplit('/', 1)[-1]}: no se puede abrir como .zip ({e})")
+        with zf:
             nombres = sorted((n for n in zf.namelist() if re.search(r"(^|/)term_bank_\d+\.json$", n)),
                              key=lambda n: int(re.search(r"(\d+)\.json$", n).group(1)))
+            if not nombres:
+                sys.exit(f"{ruta.rsplit('/', 1)[-1]}: no es un diccionario de palabras de Yomitan "
+                         "(los de kanji o de frecuencias no sirven)")
+            titulo = None
+            try:
+                titulo = json.load(zf.open("index.json")).get("title")
+            except (KeyError, ValueError):
+                pass
+            titulos.append(str(titulo).strip() if titulo else re.sub(r"\.zip$", "", ruta.rsplit("/", 1)[-1]))
             grupos = defaultdict(list)
             sueltas = 0
             for nom in nombres:
@@ -188,6 +203,8 @@ def main():
         f.write(strings)
     print(f"{salida}: {len(orden)} claves, {len(entradas)} entradas, "
           f"{(off_strings + len(strings)) / 1e6:.1f} MB", file=sys.stderr)
+    # para yomiocr -c: el nombre que se muestra en la lista y en el popup
+    print("TITULO\t" + " + ".join(titulos).replace("\t", " ").replace("\n", " "), flush=True)
 
 
 if __name__ == "__main__":

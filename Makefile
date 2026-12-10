@@ -27,7 +27,7 @@ PROTOS  = wlr-layer-shell-unstable-v1 wlr-screencopy-unstable-v1 ext-background-
           cursor-shape-v1 tablet-unstable-v2
 PROTO_H = $(PROTOS:%=build/%-client-protocol.h)
 PROTO_O = $(PROTOS:%=build/%-protocol.o)
-OBJS    = ocrpop ajustes tema anki tray wl ocr imagen captura hypr tecla texto dic deconj buscar
+OBJS    = ocrpop ajustes tema anki tray wl ocr imagen captura hypr tecla texto dic deconj buscar diccionarios portal
 
 all: yomiocr
 
@@ -64,16 +64,18 @@ modelos:
 	curl -fL -o $(DATOS)/modelos/meiki.text.rec.v0.vertical.32x480.onnx \
 	  $(HF)/meiki.txt.recognition.v0/resolve/main/meiki.text.rec.v0.vertical.32x480.onnx
 
-# Diccionario: cualquier diccionario de Yomitan en .zip (probado con Jitendex).
+# Diccionarios: se agregan desde «yomiocr -c», pestaña Diccionarios. Opcional, desde la terminal
+# (queda instalado como el diccionario inicial):
 #   make diccionario DIC=~/Descargas/jitendex-yomitan.zip
 diccionario:
 	@test -n "$(DIC)" || { echo "uso: make diccionario DIC=/ruta/al/diccionario-yomitan.zip"; exit 1; }
 	python3 tools/importar.py data/jitendex.ydx "$(DIC)"
 
 install: yomiocr
-	@test -f data/jitendex.ydx || { echo "falta data/jitendex.ydx: corré antes «make diccionario DIC=...»"; exit 1; }
 	install -Dm755 yomiocr $(PREFIX)/bin/yomiocr
-	install -Dm644 data/jitendex.ydx $(DATOS)/jitendex.ydx
+	if [ -f data/jitendex.ydx ]; then install -Dm644 data/jitendex.ydx $(DATOS)/jitendex.ydx; \
+	else echo "(sin diccionario: agregá uno en «yomiocr -c», pestaña Diccionarios)"; fi
+	install -Dm644 tools/importar.py $(DATOS)/importar.py
 	install -Dm644 data/deconjugator.json $(DATOS)/deconjugator.json
 	install -Dm644 yomiocr.svg $(PREFIX)/share/icons/hicolor/scalable/apps/yomiocr.svg
 	install -dm755 $(PREFIX)/share/applications
@@ -94,7 +96,8 @@ uninstall:
 	rm -f $(PREFIX)/bin/yomiocr $(PREFIX)/share/applications/yomiocr.desktop
 	rm -f $(PREFIX)/share/icons/hicolor/scalable/apps/yomiocr.svg
 	rm -rf $(PREFIX)/lib/yomiocr
-	rm -f $(DATOS)/jitendex.ydx $(DATOS)/deconjugator.json $(DATOS)/noctalia.ini
+	rm -f $(DATOS)/jitendex.ydx $(DATOS)/deconjugator.json $(DATOS)/noctalia.ini $(DATOS)/importar.py
+	@echo "(los diccionarios importados quedan en $(DATOS)/diccionarios; borralos a mano si no los querés)"
 	rm -f $(NOCTALIA)/yomiocr.toml
 
 clean:
@@ -102,7 +105,7 @@ clean:
 
 test: | build
 	$(CC) -std=gnu11 -O1 -g -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address,undefined -fno-omit-frame-pointer \
-	  -Isrc tests/test_core.c src/tema.c src/anki.c src/deconj.c src/dic.c src/buscar.c \
+	  -Isrc tests/test_core.c src/tema.c src/anki.c src/deconj.c src/dic.c src/buscar.c src/diccionarios.c \
 	  $(shell pkg-config --cflags --libs json-c) -ljpeg -lm -o build/test_core
 	./build/test_core
 

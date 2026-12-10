@@ -39,10 +39,11 @@ static int cmp(const void *a, const void *b)
     if (x->largo != y->largo) return y->largo - x->largo;
     int px = x->proceso[0] != 0, py = y->proceso[0] != 0;
     if (px != py) return px - py;
+    if (x->dic != y->dic) return x->dic - y->dic;
     return (y->puntaje > x->puntaje) - (y->puntaje < x->puntaje);
 }
 
-int buscar(const Dic *d, const Deconj *dc, const char *texto, Resultado *out, int max)
+int buscar(const Dic *ds, int nd, const Deconj *dc, const char *texto, Resultado *out, int max)
 {
     static Forma formas[MAX_FORMAS];
     int fin[MAX_CHARS + 1], nch = 0, b = 0;
@@ -70,21 +71,25 @@ int buscar(const Dic *d, const Deconj *dc, const char *texto, Resultado *out, in
                     if (!kata_a_hira(f->texto, hira, sizeof hira)) break;
                     clave = hira;
                 }
-                const uint32_t *refs;
-                uint32_t nr = dic_buscar(d, clave, &refs);
-                for (uint32_t j = 0; j < nr && total < max; j++) {
-                    Entrada e = dic_entrada(d, refs[j]);
-                    if (f->ntags && !regla_ok(e.reglas, f->tags[f->ntags - 1]))
-                        continue;
-                    int ya = 0;
-                    for (int t = 0; t < total; t++)
-                        if (out[t].entrada == refs[j]) { ya = 1; break; }
-                    if (ya) continue;
-                    Resultado *r = &out[total++];
-                    r->entrada = refs[j];
-                    r->largo = fin[k];
-                    r->puntaje = e.puntaje;
-                    snprintf(r->proceso, sizeof r->proceso, "%s", f->proceso);
+                for (int di = 0; di < nd && total < max; di++) {
+                    const Dic *d = &ds[di];
+                    const uint32_t *refs;
+                    uint32_t nr = dic_buscar(d, clave, &refs);
+                    for (uint32_t j = 0; j < nr && total < max; j++) {
+                        Entrada e = dic_entrada(d, refs[j]);
+                        if (f->ntags && !regla_ok(e.reglas, f->tags[f->ntags - 1]))
+                            continue;
+                        int ya = 0;
+                        for (int t = 0; t < total; t++)
+                            if (out[t].entrada == refs[j] && out[t].dic == di) { ya = 1; break; }
+                        if (ya) continue;
+                        Resultado *r = &out[total++];
+                        r->entrada = refs[j];
+                        r->dic = di;
+                        r->largo = fin[k];
+                        r->puntaje = e.puntaje;
+                        snprintf(r->proceso, sizeof r->proceso, "%s", f->proceso);
+                    }
                 }
             }
         }

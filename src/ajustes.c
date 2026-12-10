@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <libgen.h>
 #include <linux/input-event-codes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,10 +14,14 @@
 #include <poll.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include "anki.h"
+#include "dic.h"
+#include "diccionarios.h"
+#include "portal.h"
 #include "popup_ui.h"
 #include "tema.h"
 #include "texto.h"
@@ -250,10 +255,10 @@ int ajustes_guardar(void)
 #define C_MAL tema.aviso
 #define C_LINEA tema.separador
 
-enum { B_MENOS, B_MAS, B_SINO, B_ANT, B_SIG, B_TEXTO, B_PESTANA, B_PROBAR };
+enum { B_MENOS, B_MAS, B_SINO, B_ANT, B_SIG, B_TEXTO, B_PESTANA, B_PROBAR,
+       B_DIC_ACT, B_DIC_SUBIR, B_DIC_BAJAR, B_DIC_BORRAR, B_DIC_AGREGAR }; /* B_DIC_*: fila = diccionario */
 typedef struct { float x, y, w, h; int tipo, fila; } Btn;
 
-static Sup ven;
 static Fuente *fuente;
 static Glifos gl;
 static Btn btn[4 * NFILAS + 8];
@@ -273,6 +278,230 @@ static Rect rects[32];
 static int nrects;
 static float prev_x, prev_y, prev_w, prev_h; /* caja de la vista previa (para el fondo cuadriculado) */
 static char antes_edicion[256]; /* para cancelar con Escape o volver atrás un color mal escrito */
+
+/* ---------- pestaña Diccionarios ---------- */
+
+static DicInfo dl[MAX_DICS];
+static int ndl, borrar_pend = -1;
+static uint32_t dl_entradas[MAX_DICS];
+static double dl_mb[MAX_DICS];
+static char estado_dic[600];
+static int dic_bien = -1;
+/* importación en curso: python3 importar.py en un proceso aparte, con la salida por un pipe */
+static pid_t imp_pid = -1;
+static int imp_fd = -1;
+static char imp_tmp[PATH_MAX], imp_zip[PATH_MAX], imp_sal[8192];
+static size_t imp_n;
+static time_t imp_t0;
+
+static void recargar_dics(void)
+{
+    ndl = dics_leer(dl, MAX_DICS);
+    for (int i = 0; i < ndl; i++) {
+        Dic d = {0};
+        dl_entradas[i] = 0;
+        dl_mb[i] = 0;
+        if (!dic_abrir(&d, dl[i].ruta)) {
+            dl_entradas[i] = d.nentradas;
+            dl_mb[i] = (double)d.tam / 1e6;
+            dic_cerrar(&d);
+        }
+    }
+}
+
+static void guardar_dics(void)
+{
+    if (dics_guardar(dl, ndl)) {
+        snprintf(estado_dic, sizeof estado_dic, "no pude escribir la lista de diccionarios");
+        dic_bien = 0;
+    }
+    recargar_dics();
+}
+
+static int activos(void)
+{
+    int n = 0;
+    for (int i = 0; i < ndl; i++) n += dl[i].activo;
+    return n;
+}
+
+/* Nombre de archivo para el índice: el del .zip con solo letras, números, - y _ ("[Bilingual]
+ * Jitendex (Recommended).zip" -> "Bilingual_Jitendex_Recommended.ydx"), sin pisar otro. */
+static void ruta_destino(const char *zip, char *o, size_t cap)
+{
+    char tmp[PATH_MAX], base[128];
+    snprintf(tmp, sizeof tmp, "%s", zip);
+    const char *b = basename(tmp);
+    size_t k = 0, l = strlen(b);
+    if (l > 4 && !strcasecmp(b + l - 4, ".zip")) l -= 4;
+    for (size_t i = 0; i < l && k + 1 < sizeof base; i++) {
+        unsigned char c = (unsigned char)b[i];
+        int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-';
+        if (ok) base[k++] = (char)c;
+        else if (k && base[k - 1] != '_') base[k++] = '_';
+    }
+    while (k && base[k - 1] == '_') k--;
+    base[k] = 0;
+    if (!k) snprintf(base, sizeof base, "diccionario");
+    snprintf(o, cap, "%s/%s.ydx", dics_carpeta(), base);
+    for (int n = 2; !access(o, F_OK) && n < 100; n++) snprintf(o, cap, "%s/%s-%d.ydx", dics_carpeta(), base, n);
+}
+
+static void importar(const char *zip)
+{
+    if (imp_pid > 0) return;
+    if (ndl >= MAX_DICS) {
+        snprintf(estado_dic, sizeof estado_dic, "ya hay %d diccionarios: borrá alguno antes", MAX_DICS);
+        dic_bien = 0;
+        return;
+    }
+    /* el importador: el instalado o, sin instalar, el de tools/ junto al binario */
+    char script[PATH_MAX], exe[PATH_MAX];
+    ssize_t l = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    exe[l > 0 ? l : 0] = 0;
+    snprintf(script, sizeof script, "%s/tools/importar.py", dirname(exe));
+    if (access(script, R_OK) && datos_ruta("importar.py", script, sizeof script)) {
+        snprintf(estado_dic, sizeof estado_dic, "no encuentro importar.py (¿hiciste make install?)");
+        dic_bien = 0;
+        return;
+    }
+    const char *c = dics_carpeta();
+    if (!c) {
+        snprintf(estado_dic, sizeof estado_dic, "no pude crear la carpeta de diccionarios");
+        dic_bien = 0;
+        return;
+    }
+    snprintf(imp_tmp, sizeof imp_tmp, "%s/.importando-%d.ydx", c, (int)getpid());
+    snprintf(imp_zip, sizeof imp_zip, "%s", zip);
+    int p[2];
+    if (pipe2(p, O_CLOEXEC) < 0) return;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(p[0]);
+        close(p[1]);
+        return;
+    }
+    if (pid == 0) {
+        dup2(p[1], 1);
+        dup2(p[1], 2);
+        execlp("python3", "python3", "-I", script, imp_tmp, imp_zip, (char *)NULL);
+        _exit(127);
+    }
+    close(p[1]);
+    imp_pid = pid;
+    imp_fd = p[0];
+    imp_n = 0;
+    imp_t0 = time(NULL);
+    estado_dic[0] = 0;
+    dic_bien = -1;
+}
+
+/* Terminó el importador: si salió bien, el índice va a la carpeta y a la lista (activo, al final). */
+static void fin_importacion(void)
+{
+    close(imp_fd);
+    imp_fd = -1;
+    int st = 0;
+    while (waitpid(imp_pid, &st, 0) < 0 && errno == EINTR) {
+    }
+    imp_pid = -1;
+    imp_sal[imp_n] = 0;
+    char titulo[128] = "", ultima[300] = "";
+    for (char *ln = imp_sal, *sig; ln && *ln; ln = sig) {
+        sig = strchr(ln, '\n');
+        if (sig) *sig++ = 0;
+        if (!strncmp(ln, "TITULO\t", 7)) snprintf(titulo, sizeof titulo, "%s", ln + 7);
+        else if (ln[0]) snprintf(ultima, sizeof ultima, "%.299s", ln); /* el error suele ser la última línea */
+    }
+    int ok = WIFEXITED(st) && WEXITSTATUS(st) == 0 && !access(imp_tmp, R_OK);
+    char dest[PATH_MAX];
+    if (ok) {
+        ruta_destino(imp_zip, dest, sizeof dest);
+        ok = !rename(imp_tmp, dest);
+    }
+    if (!ok) {
+        unlink(imp_tmp);
+        if (WIFEXITED(st) && WEXITSTATUS(st) == 127) snprintf(estado_dic, sizeof estado_dic, "no encontré python3");
+        else snprintf(estado_dic, sizeof estado_dic, "no se pudo importar: %s", ultima[0] ? ultima : "falló sin motivo");
+        dic_bien = 0;
+        return;
+    }
+    if (!titulo[0]) snprintf(titulo, sizeof titulo, "%s", basename(dest));
+    DicInfo *d = &dl[ndl++];
+    snprintf(d->nombre, sizeof d->nombre, "%s", titulo);
+    snprintf(d->ruta, sizeof d->ruta, "%s", dest);
+    d->activo = 1;
+    guardar_dics();
+    snprintf(estado_dic, sizeof estado_dic, "Listo: «%s» (%u entradas). Se usa desde el próximo Shift.", titulo,
+             ndl ? dl_entradas[ndl - 1] : 0);
+    dic_bien = 1;
+}
+
+static void leer_importacion(void)
+{
+    if (imp_n + 1 >= sizeof imp_sal) { /* se queda con la segunda mitad: el final es lo que importa */
+        memmove(imp_sal, imp_sal + sizeof imp_sal / 2, imp_n - sizeof imp_sal / 2);
+        imp_n -= sizeof imp_sal / 2;
+    }
+    ssize_t r = read(imp_fd, imp_sal + imp_n, sizeof imp_sal - 1 - imp_n);
+    if (r > 0) imp_n += (size_t)r;
+    else if (r == 0 || errno != EINTR) fin_importacion();
+}
+
+static void cancelar_importacion(void)
+{
+    if (imp_pid <= 0) return;
+    kill(imp_pid, SIGTERM);
+    close(imp_fd);
+    imp_fd = -1;
+    while (waitpid(imp_pid, NULL, 0) < 0 && errno == EINTR) {
+    }
+    imp_pid = -1;
+    unlink(imp_tmp);
+}
+
+static Sup ven;
+static void refrescar(Sup *s);
+
+/* Respuesta del selector de archivos. */
+static void al_elegir(const char *ruta, const char *err)
+{
+    if (ruta) importar(ruta);
+    else if (err) {
+        snprintf(estado_dic, sizeof estado_dic, "%s", err);
+        dic_bien = 0;
+    }
+    refrescar(&ven);
+}
+
+static void mover_dic(int i, int paso)
+{
+    int j = i + paso;
+    if (i < 0 || j < 0 || i >= ndl || j >= ndl) return;
+    DicInfo t = dl[i];
+    dl[i] = dl[j];
+    dl[j] = t;
+    guardar_dics();
+}
+
+static void borrar_dic(int i)
+{
+    if (i < 0 || i >= ndl) return;
+    const char *c = dics_carpeta();
+    size_t lc = c ? strlen(c) : 0;
+    int nuestro = c && !strncmp(dl[i].ruta, c, lc) && dl[i].ruta[lc] == '/'; /* importado desde acá */
+    if (nuestro && unlink(dl[i].ruta)) {
+        snprintf(estado_dic, sizeof estado_dic, "no pude borrar %s: %s", dl[i].ruta, strerror(errno));
+        dic_bien = 0;
+        return;
+    }
+    if (nuestro) snprintf(estado_dic, sizeof estado_dic, "Borrado «%s».", dl[i].nombre);
+    else snprintf(estado_dic, sizeof estado_dic, "Lo saqué de la lista; el archivo queda en %s.", dl[i].ruta);
+    dic_bien = 1;
+    memmove(&dl[i], &dl[i + 1], sizeof dl[0] * (size_t)(ndl - 1 - i));
+    ndl--;
+    guardar_dics();
+}
 
 /* Las filas de color solo cuentan con el tema propio. */
 static int visible(const Fila *f) { return f->tipo != COLOR || !strcmp(aj.tema, "propio"); }
@@ -362,7 +591,23 @@ static void componer_vista(void)
         if (nrects < 32) rects[nrects++] = (Rect){bx, by, bw, bh, POP_RADIO_BTN, ej[i].ok ? tema.boton_ok : tema.boton};
         texto(bt, pl, tema.boton_txt, bx + POP_BTN_PAD_X, by + (bh - (float)pl * 1.45f) / 2, 0);
         y += alto_t;
-        if (ej[i].p[0] && y < ytope) y += texto(ej[i].p, pl, tema.proceso, x0 + pad, y, w - 2 * pad);
+        /* con más de un diccionario activo, el popup dice de cuál sale cada entrada */
+        float xp = x0 + pad, alto_p = 0;
+        if (activos() > 1 && y < ytope) {
+            char dn[64];
+            int k = -1, n = 0;
+            for (int j = 0; j < ndl && k < 0; j++)
+                if (dl[j].activo && n++ == i) k = j;
+            if (k < 0) k = 0;
+            dics_nombre_corto(dl[k].nombre, dn, sizeof dn);
+            alto_p = texto(dn, pl, tema.nota, xp, y, 0);
+            xp += ancho_texto(dn, pl) + 8;
+        }
+        if (ej[i].p[0] && y < ytope) {
+            float h = texto(ej[i].p, pl, tema.proceso, xp, y, w - pad - (xp - x0));
+            if (h > alto_p) alto_p = h;
+        }
+        y += alto_p;
         for (int k = 0; k < 3 && ej[i].g[k] && y < ytope; k++) {
             int nota = !strncmp(ej[i].g[k], "   ", 3);
             float ind = nota ? POP_NOTA_INDENT : 0;
@@ -381,6 +626,47 @@ static void componer_vista(void)
     rects[fondo + 1] = (Rect){x0, y0, w, h, POP_RADIO_BORDE, tema.borde_fijo, POP_MARCO};
 }
 
+static void componer_dics(void)
+{
+    const float bw = 32, xb = W_FILAS - 20 - 3 * bw - 8; /* ▲ ▼ ✕ a la derecha */
+    if (!ndl) {
+        texto("No hay diccionarios. Agregá uno de Yomitan (.zip), por ejemplo Jitendex (jitendex.org).", 15, C_TENUE, 20,
+              Y_FILAS + 6, W_FILAS - 40);
+    }
+    for (int i = 0; i < ndl; i++) {
+        float y = Y_FILAS + (float)i * FILA_ALTO, by = y + 3, bh = FILA_ALTO - 6;
+        boton(20, by, bh, bh, B_DIC_ACT, i, dl[i].activo ? "✓" : "");
+        texto_caja(dl[i].nombre, 15, dl[i].activo ? C_TXT : C_TENUE, 20 + bh + 10, y + 6, xb - 190 - (20 + bh + 10), 0);
+        char info[96];
+        if (borrar_pend == i) snprintf(info, sizeof info, "¿borrar? tocá × otra vez");
+        else if (dl_entradas[i] >= 10000)
+            snprintf(info, sizeof info, "%u mil entradas · %.0f MB", (dl_entradas[i] + 500) / 1000, dl_mb[i]);
+        else if (dl_mb[i] < 1) snprintf(info, sizeof info, "%u entradas · %.0f KB", dl_entradas[i], dl_mb[i] * 1000);
+        else snprintf(info, sizeof info, "%u entradas · %.1f MB", dl_entradas[i], dl_mb[i]);
+        texto_caja(info, 13, borrar_pend == i ? C_MAL : C_TENUE, xb - 182, y + 8, 174, 0);
+        if (i > 0) boton(xb, by, bw, bh, B_DIC_SUBIR, i, "▲");
+        if (i < ndl - 1) boton(xb + bw + 4, by, bw, bh, B_DIC_BAJAR, i, "▼");
+        boton(xb + 2 * (bw + 4), by, bw, bh, B_DIC_BORRAR, i, "×");
+    }
+    float y = Y_FILAS + NFILAS_PESTANA * FILA_ALTO + 8;
+    boton(20, y, 200, 30, B_DIC_AGREGAR, -1, imp_pid > 0 ? "Importando…" : "Agregar diccionario…");
+    char m[700];
+    uint32_t color = dic_bien < 0 ? C_TENUE : dic_bien ? C_OK : C_MAL;
+    if (imp_pid > 0) {
+        char z[PATH_MAX];
+        snprintf(z, sizeof z, "%s", imp_zip);
+        snprintf(m, sizeof m, "Importando %s… %ld s (Jitendex tarda unos 15 s)", basename(z),
+                 (long)(time(NULL) - imp_t0));
+        color = C_TENUE;
+    } else if (estado_dic[0]) {
+        snprintf(m, sizeof m, "%s", estado_dic);
+    } else {
+        snprintf(m, sizeof m, "De Yomitan (.zip). El de arriba va primero; con varios activos, el popup dice de "
+                              "cuál sale cada definición.");
+    }
+    texto(m, 13, color, 232, y + 2, W_FILAS - 252);
+}
+
 static void componer_ventana(void)
 {
     gl.n = 0;
@@ -390,6 +676,8 @@ static void componer_ventana(void)
     texto("yomiocr · configuración", 20, C_TXT, 20, 14, 0);
     boton(20, 52, 120, 30, B_PESTANA, 0, "Popup");
     boton(146, 52, 120, 30, B_PESTANA, 1, "Anki");
+    boton(272, 52, 150, 30, B_PESTANA, 2, "Diccionarios");
+    if (pestana == 2) componer_dics();
     int k = 0;
     for (int i = 0; i < NFILAS; i++) {
         const Fila *f = &filas[i];
@@ -438,9 +726,11 @@ static void componer_ventana(void)
                                        : "Abrí Anki y tocá «Conectar» para elegir mazo, tipo de nota y campos de listas.";
         texto(m, 13, anki_bien < 0 ? C_TENUE : anki_bien ? C_OK : C_MAL, 232, y + 2, W_FILAS - 252);
     }
-    char pie[600];
-    snprintf(pie, sizeof pie, "Se guarda solo en %s", ajustes_ruta());
-    texto(pie, 12, C_TENUE, 20, ALTO - 30, W - 40);
+    if (pestana != 2) { /* en Diccionarios, lugar para mensajes largos (errores del importador) */
+        char pie[600];
+        snprintf(pie, sizeof pie, "Se guarda solo en %s", ajustes_ruta());
+        texto(pie, 12, C_TENUE, 20, ALTO - 30, W - 40);
+    }
 }
 
 static void pintar(Sup *s)
@@ -468,6 +758,8 @@ static void pintar(Sup *s)
         const Btn *b = &btn[i];
         uint32_t c = i == encima ? C_ENCIMA : C_BOTON;
         if (b->tipo == B_SINO && *filas[b->fila].v && i != encima) c = C_SI;
+        if (b->tipo == B_DIC_ACT && dl[b->fila].activo && i != encima) c = C_SI;
+        if (b->tipo == B_DIC_AGREGAR && imp_pid > 0) c = C_BOTON;
         if (b->tipo == B_PESTANA && b->fila == pestana) { /* pestaña activa: rayita de acento abajo */
             c = C_ENCIMA;
             dibujo_rect((b->x + 8) * E, (b->y + b->h - 3) * E, (b->w - 16) * E, 2 * E, E, C_CAMPO_ACTIVO);
@@ -596,19 +888,32 @@ static void pegar_portapapeles(char *dst, size_t cap)
     ssize_t r;
     /* Como mucho 1 s: si el dueño del portapapeles no contesta, la ventana no se congela. */
     struct pollfd pf = {p[0], POLLIN, 0};
-    while (n + 1 < sizeof buf && poll(&pf, 1, 1000) > 0 && (r = read(p[0], buf + n, sizeof buf - 1 - n)) != 0) {
+    int vencido = 0, lleno = 0;
+    while (n + 1 < sizeof buf) {
+        int pr = poll(&pf, 1, 1000);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) {
+            vencido = 1;
+            break;
+        }
+        r = read(p[0], buf + n, sizeof buf - 1 - n);
+        if (r == 0) break;
         if (r < 0) {
             if (errno == EINTR) continue;
             break;
         }
         n += (size_t)r;
     }
+    lleno = n + 1 >= sizeof buf;
     close(p[0]);
-    kill(pid, SIGKILL); /* si ya terminó, no hace nada (el zombi se recoge abajo) */
+    if (vencido || lleno) kill(pid, SIGKILL); /* solo matar si se colgó o llenó el buffer */
     int st = 0;
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
     }
-    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) return;
+    if (vencido || (!lleno && (!WIFEXITED(st) || WEXITSTATUS(st) != 0))) return;
     buf[n] = 0;
     size_t l = strlen(dst);
     for (size_t i = 0; i < n;) {
@@ -676,10 +981,35 @@ static void p_button(Sup *s, uint32_t b, int apretado)
         return;
     }
     const Btn *bt = &btn[i];
-    const Fila *f = bt->fila >= 0 && bt->tipo != B_PESTANA ? &filas[bt->fila] : NULL;
+    const Fila *f = bt->fila >= 0 && bt->tipo < B_PESTANA ? &filas[bt->fila] : NULL;
+    if (bt->tipo != B_DIC_BORRAR) borrar_pend = -1;
     switch (bt->tipo) {
     case B_PESTANA: pestana = bt->fila; break;
     case B_PROBAR: cargar_listas(); break;
+    case B_DIC_ACT:
+        dl[bt->fila].activo = !dl[bt->fila].activo;
+        guardar_dics();
+        break;
+    case B_DIC_SUBIR: mover_dic(bt->fila, -1); break;
+    case B_DIC_BAJAR: mover_dic(bt->fila, 1); break;
+    case B_DIC_BORRAR:
+        if (borrar_pend == bt->fila) {
+            borrar_pend = -1;
+            borrar_dic(bt->fila);
+        } else {
+            borrar_pend = bt->fila;
+        }
+        break;
+    case B_DIC_AGREGAR: {
+        if (imp_pid > 0) break;
+        char err[300];
+        if (portal_abrir("Agregar diccionario de Yomitan", "Diccionario de Yomitan (.zip)", "*.zip", al_elegir, err,
+                         sizeof err)) {
+            snprintf(estado_dic, sizeof estado_dic, "%s", err);
+            dic_bien = 0;
+        }
+        break;
+    }
     case B_TEXTO:
         if (editando != bt->fila) snprintf(antes_edicion, sizeof antes_edicion, "%s", f->s);
         editando = bt->fila;
@@ -772,9 +1102,35 @@ int ajustes_ventana(const char *patron_fuente)
     if (wl_iniciar(&pt) || !(fuente = fuente_abrir(patron_fuente))) return 1;
     ven.pintar = pintar;
     ven.refrescar = refrescar;
+    recargar_dics();
     sup_ventana(&ven, "yomiocr · configuración", W, ALTO);
-    while (!ven.cerrada && wl_display_dispatch(wl_dpy()) >= 0) {
+    /* Bucle propio en vez de wl_display_dispatch: además de Wayland se espera al importador (su
+     * salida) y al portal (la respuesta del selector de archivos). */
+    struct wl_display *d = wl_dpy();
+    while (!ven.cerrada) {
+        /* sd-bus puede tener mensajes ya leídos en su búfer: sin esto el poll no despertaría por ellos */
+        portal_procesar();
+        while (wl_display_prepare_read(d) != 0)
+            if (wl_display_dispatch_pending(d) < 0) goto fin;
+        if (wl_display_flush(d) < 0 && errno != EAGAIN) {
+            wl_display_cancel_read(d);
+            break;
+        }
+        struct pollfd pf[3] = {{wl_display_get_fd(d), POLLIN, 0}, {imp_fd, POLLIN, 0}, {portal_fd(), portal_eventos(), 0}};
+        int r = poll(pf, 3, imp_pid > 0 ? 1000 : -1); /* importando: refrescar el contador cada 1 s */
+        if (r > 0 && (pf[0].revents & (POLLIN | POLLERR | POLLHUP))) {
+            if (wl_display_read_events(d) < 0) break;
+        } else {
+            wl_display_cancel_read(d);
+        }
+        if (wl_display_dispatch_pending(d) < 0) break;
+        if (r > 0 && pf[1].revents) leer_importacion();
+        if (r > 0 && pf[2].revents) portal_procesar();
+        if (imp_pid > 0 || (r > 0 && pf[1].revents)) refrescar(&ven);
     }
+fin:
+    cancelar_importacion();
+    portal_cerrar();
     terminar_edicion();
     wl_explicar_error();
     return 0;
