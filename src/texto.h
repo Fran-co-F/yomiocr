@@ -33,10 +33,23 @@ float componer(Fuente *f, Glifos *gs, const char *s, int len, int px, uint32_t c
                float max_ancho, int cluster_base, float *ancho);
 float alto_linea(int px);
 
+/* Como componer, pero cada U+FFFC del texto es un objeto (una imagen en la línea) de obj_ancho[k]
+ * píxeles de ancho, en orden. Su glifo sale con gid = GLIFO_OBJETO | k, x = borde izquierdo y y = la
+ * línea base; dibujo_glifos lo saltea y el llamador dibuja ahí lo que corresponda. */
+#define GLIFO_OBJETO 0x80000000u
+float componer_obj(Fuente *f, Glifos *gs, const char *s, int len, int px, uint32_t color, float x, float y_arriba,
+                   float max_ancho, int cluster_base, float *ancho, const float *obj_ancho, int nobj);
+
 void dibujo_inicio(int ancho, int alto);
 void dibujo_rect(float x, float y, float w, float h, float radio, uint32_t color);
 /* Solo el contorno (de `grosor` píxeles hacia adentro): lo de adentro queda sin pintar. */
 void dibujo_marco(float x, float y, float w, float h, float radio, float grosor, uint32_t color);
 void dibujo_glifos(Fuente *f, const Glifos *gs, int desde, int hasta);
 void dibujo_fin(void);
+
+/* Imágenes: textura desde RGBA de 8 bits sin premultiplicar (con el contexto GL activo), y dibujarla
+ * en (x, y, w, h) en píxeles del buffer. */
+unsigned dibujo_textura_crear(const uint8_t *rgba, int w, int h);
+void dibujo_textura_borrar(unsigned tex);
+void dibujo_textura(unsigned tex, float x, float y, float w, float h);
 #endif

@@ -138,6 +138,12 @@ static void agregar(Glifos *gs, Glifo g)
 float componer(Fuente *f, Glifos *gs, const char *s, int len, int px, uint32_t color, float x, float y_arriba,
                float max_ancho, int cluster_base, float *ancho_out)
 {
+    return componer_obj(f, gs, s, len, px, color, x, y_arriba, max_ancho, cluster_base, ancho_out, NULL, 0);
+}
+
+float componer_obj(Fuente *f, Glifos *gs, const char *s, int len, int px, uint32_t color, float x, float y_arriba,
+                   float max_ancho, int cluster_base, float *ancho_out, const float *obj_ancho, int nobj)
+{
     hb_buffer_t *b = hb_buffer_create();
     hb_buffer_add_utf8(b, s, len, 0, len);
     hb_buffer_guess_segment_properties(b);
@@ -145,6 +151,25 @@ float componer(Fuente *f, Glifos *gs, const char *s, int len, int px, uint32_t c
     unsigned n;
     hb_glyph_info_t *info = hb_buffer_get_glyph_infos(b, &n);
     hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(b, &n);
+    /* avance de cada glifo; los U+FFFC (objetos: imágenes en la línea) ocupan lo que pidió el llamador */
+    float *avance = malloc(sizeof *avance * (n ? n : 1));
+    int *objeto = malloc(sizeof *objeto * (n ? n : 1));
+    if (!avance || !objeto) {
+        free(avance);
+        free(objeto);
+        hb_buffer_destroy(b);
+        if (ancho_out) *ancho_out = 0;
+        return 0;
+    }
+    for (unsigned i = 0, k = 0; i < n; i++) {
+        int nb;
+        objeto[i] = -1;
+        avance[i] = (float)pos[i].x_advance / 64.f;
+        if (utf8_dec(s + info[i].cluster, &nb) == 0xFFFC && (int)k < nobj) {
+            objeto[i] = (int)k;
+            avance[i] = obj_ancho[k++];
+        }
+    }
 
     float lh = alto_linea(px), base = y_arriba + (float)px * 1.12f, ancho_max = 0;
     int lineas = n ? 1 : 0;
@@ -158,7 +183,7 @@ float componer(Fuente *f, Glifos *gs, const char *s, int len, int px, uint32_t c
             uint32_t c = utf8_dec(s + info[fin].cluster, &nb);
             if (fin > ini && (c == ' ' || corte_antes(c)))
                 corte = fin;
-            float adv = (float)pos[fin].x_advance / 64.f;
+            float adv = avance[fin];
             if (max_ancho > 0 && fin > ini && pen + adv > max_ancho) {
                 if (corte > ini) fin = corte;
                 break;
@@ -169,8 +194,13 @@ float componer(Fuente *f, Glifos *gs, const char *s, int len, int px, uint32_t c
         float px_x = 0;
         for (unsigned i = ini; i < fin; i++) {
             Glifo g = {info[i].codepoint, x + px_x + (float)pos[i].x_offset / 64.f,
-                       base - (float)pos[i].y_offset / 64.f, (float)pos[i].x_advance / 64.f, px, color,
+                       base - (float)pos[i].y_offset / 64.f, avance[i], px, color,
                        cluster_base + (int)info[i].cluster};
+            if (objeto[i] >= 0) { /* lugar para el objeto: el llamador lo dibuja en (x, base) */
+                g.gid = GLIFO_OBJETO | (uint32_t)objeto[i];
+                g.x = x + px_x;
+                g.y = base;
+            }
             agregar(gs, g);
             px_x += g.avance;
         }
@@ -183,6 +213,8 @@ float componer(Fuente *f, Glifos *gs, const char *s, int len, int px, uint32_t c
         }
     }
     hb_buffer_destroy(b);
+    free(avance);
+    free(objeto);
     if (ancho_out) *ancho_out = ancho_max;
     return (float)lineas * lh;
 }
@@ -284,6 +316,10 @@ static const char *fs_texto =
     "precision mediump float; uniform sampler2D t; varying vec2 v_uv; varying vec4 v_c;"
     "void main(){ gl_FragColor = v_c * texture2D(t, v_uv).a; }";
 /* Rectángulo redondeado por distancia con signo: un quad por rectángulo, borde suave. */
+/* imágenes RGBA sin premultiplicar (PNG/JPEG): se premultiplican acá, como espera Wayland */
+static const char *fs_imagen =
+    "precision mediump float; uniform sampler2D t; varying vec2 v_uv; varying vec4 v_c;"
+    "void main(){ vec4 x = texture2D(t, v_uv); gl_FragColor = vec4(x.rgb * x.a, x.a) * v_c.a; }";
 static const char *vs_rect =
     "attribute vec2 p; attribute vec2 loc; attribute vec4 forma; attribute vec4 c; uniform vec2 pant;"
     "varying vec2 v_loc; varying vec4 v_forma; varying vec4 v_c;"
@@ -298,8 +334,8 @@ static const char *fs_rect =
     " if (v_forma.w > 0.0) a -= clamp(0.5 - d - v_forma.w, 0.0, 1.0);"
     " gl_FragColor = v_c * a; }";
 
-static GLuint prog_texto, prog_rect;
-static GLint u_pant_t, u_pant_r;
+static GLuint prog_texto, prog_rect, prog_imagen;
+static GLint u_pant_t, u_pant_r, u_pant_i;
 static int listo, pant_w, pant_h;
 
 #define MAXV 6 * 8192
@@ -346,6 +382,8 @@ static void iniciar_gl(void)
     const char *ar[] = {"p", "loc", "forma", "c"};
     prog_texto = compilar(vs_texto, fs_texto, at, 3);
     prog_rect = compilar(vs_rect, fs_rect, ar, 4);
+    prog_imagen = compilar(vs_texto, fs_imagen, at, 3);
+    u_pant_i = glGetUniformLocation(prog_imagen, "pant");
     u_pant_t = glGetUniformLocation(prog_texto, "pant");
     u_pant_r = glGetUniformLocation(prog_rect, "pant");
     glGenTextures(1, &tex_atlas);
@@ -441,6 +479,7 @@ void dibujo_glifos(Fuente *f, const Glifos *gs, int desde, int hasta)
     if (hasta > gs->n) hasta = gs->n;
     for (int i = desde; i < hasta; i++) {
         const Glifo *g = &gs->g[i];
+        if (g->gid & GLIFO_OBJETO) continue; /* imagen: la dibuja el llamador */
         const Celda *c = glifo(f, g->gid, g->px);
         if (!c->w) continue;
         if (nvt + 6 > MAXV) vaciar_texto();
@@ -456,6 +495,44 @@ void dibujo_glifos(Fuente *f, const Glifos *gs, int desde, int hasta)
             memcpy(v + 4, col, sizeof col);
         }
     }
+}
+
+unsigned dibujo_textura_crear(const uint8_t *rgba, int w, int h)
+{
+    if (!listo) iniciar_gl();
+    GLuint t;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return t;
+}
+
+void dibujo_textura_borrar(unsigned t)
+{
+    GLuint x = t;
+    if (x) glDeleteTextures(1, &x);
+}
+
+void dibujo_textura(unsigned tex, float x, float y, float w, float h)
+{
+    vaciar_rects(); /* respetar el orden de dibujo */
+    vaciar_texto();
+    float v[6][8] = {{x, y, 0, 0, 1, 1, 1, 1},         {x + w, y, 1, 0, 1, 1, 1, 1}, {x + w, y + h, 1, 1, 1, 1, 1, 1},
+                     {x, y, 0, 0, 1, 1, 1, 1},         {x + w, y + h, 1, 1, 1, 1, 1, 1}, {x, y + h, 0, 1, 1, 1, 1, 1}};
+    glUseProgram(prog_imagen);
+    glUniform2f(u_pant_i, (float)pant_w, (float)pant_h);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glDisableVertexAttribArray(3);
+    for (int i = 0; i < 3; i++) glEnableVertexAttribArray((GLuint)i);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 8 * 4, &v[0][0]);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 8 * 4, &v[0][2]);
+    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 8 * 4, &v[0][4]);
+    glDrawArrays(GL_TRIANGLES, 0, 6);
 }
 
 void dibujo_fin(void)

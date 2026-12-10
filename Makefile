@@ -1,4 +1,4 @@
-PKGS    = wayland-client wayland-egl egl glesv2 freetype2 harfbuzz fontconfig json-c xkbcommon libsystemd
+PKGS    = wayland-client wayland-egl egl glesv2 freetype2 harfbuzz fontconfig json-c xkbcommon libsystemd libpng
 CFLAGS ?= -O2 -g
 CFLAGS += -std=gnu11 -Wall -Wextra -Wno-missing-field-initializers -Isrc -Ibuild $(shell pkg-config --cflags $(PKGS))
 LDLIBS  = $(shell pkg-config --libs $(PKGS)) -ljpeg -lm

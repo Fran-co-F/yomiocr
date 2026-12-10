@@ -429,12 +429,22 @@ static void fin_importacion(void)
         else if (ln[0]) snprintf(ultima, sizeof ultima, "%.299s", ln); /* el error suele ser la última línea */
     }
     int ok = WIFEXITED(st) && WEXITSTATUS(st) == 0 && !access(imp_tmp, R_OK);
-    char dest[PATH_MAX];
+    char dest[PATH_MAX], img_tmp[PATH_MAX], img_dest[PATH_MAX];
     if (ok) {
         ok = !ruta_destino(imp_zip, dest, sizeof dest) && !rename(imp_tmp, dest);
     }
+    if (ok) { /* las imágenes, si trae */
+        dics_carpeta_img(imp_tmp, img_tmp, sizeof img_tmp);
+        dics_carpeta_img(dest, img_dest, sizeof img_dest);
+        dics_borrar_img(dest); /* restos de uno viejo con el mismo nombre */
+        if (!access(img_tmp, F_OK) && rename(img_tmp, img_dest)) {
+            unlink(dest);
+            ok = 0;
+        }
+    }
     if (!ok) {
         unlink(imp_tmp);
+        dics_borrar_img(imp_tmp);
         if (WIFEXITED(st) && WEXITSTATUS(st) == 127) snprintf(estado_dic, sizeof estado_dic, "no encontré python3");
         else snprintf(estado_dic, sizeof estado_dic, "no se pudo importar: %s", ultima[0] ? ultima : "falló sin motivo");
         dic_bien = 0;
@@ -448,6 +458,7 @@ static void fin_importacion(void)
     recargar_dics(); /* la lista pudo cambiar mientras importaba */
     if (ndl >= MAX_DICS) {
         unlink(dest);
+        dics_borrar_img(dest);
         snprintf(estado_dic, sizeof estado_dic, "ya hay %d diccionarios: borrá alguno antes", MAX_DICS);
         dic_bien = 0;
         return;
@@ -483,6 +494,7 @@ static void cancelar_importacion(void)
     }
     imp_pid = -1;
     unlink(imp_tmp);
+    dics_borrar_img(imp_tmp);
 }
 
 static Sup ven;
@@ -517,7 +529,7 @@ static void borrar_dic(int i)
     const char *c = dics_carpeta();
     size_t lc = c ? strlen(c) : 0;
     int nuestro = c && !strncmp(dl[i].ruta, c, lc) && dl[i].ruta[lc] == '/'; /* importado desde acá */
-    if (nuestro && unlink(dl[i].ruta)) {
+    if (nuestro && (unlink(dl[i].ruta) || dics_borrar_img(dl[i].ruta))) {
         snprintf(estado_dic, sizeof estado_dic, "no pude borrar %s: %s", dl[i].ruta, strerror(errno));
         dic_bien = 0;
         return;

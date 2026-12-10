@@ -18,7 +18,9 @@ Formato (little endian, todo u32):
 La glosa es texto plano: una línea por acepción, "① (n,vs) def; def; def".
 """
 import json
+import os
 import re
+import shutil
 import struct
 import sys
 import zipfile
@@ -32,16 +34,36 @@ SALTEAR = {"forms", "example-sentence-a", "example-sentence-b", "xref", "xref-gl
 RE_REGLA = re.compile(r"^(v[15].*|vk|vs.*|vz|adj-i|adj-ix)$")
 
 
+# Imágenes: en la glosa van como "\x01ruta|ancho|alto|unidad\x02" (unidad "em" o "px"; ancho y alto
+# pueden faltar) y el archivo se extrae a la carpeta <salida>.img/. Solo PNG y JPEG (SVG no: los de
+# Jitendex son etiquetas que ya salen como texto).
+IMAGENES = set()
+RE_IMG_OK = re.compile(r"\.(png|jpe?g)$", re.I)
+
+
+def marca_imagen(n):
+    ruta = str(n.get("path") or "")
+    partes = ruta.replace("\\", "/").split("/")
+    if not RE_IMG_OK.search(ruta) or ruta.startswith("/") or ".." in partes or "|" in ruta:
+        return ""
+    IMAGENES.add(ruta)
+    num = lambda v: f"{float(v):g}" if isinstance(v, (int, float)) and v > 0 else ""
+    unidad = "em" if n.get("sizeUnits") == "em" else "px"
+    return f"\x01{ruta}|{num(n.get('width'))}|{num(n.get('height'))}|{unidad}\x02"
+
+
 def texto(n):
-    """Texto plano de un nodo de contenido estructurado (sin furigana)."""
+    """Texto plano de un nodo de contenido estructurado (sin furigana; imágenes como marcas)."""
     if n is None:
         return ""
     if isinstance(n, str):
-        return n
+        return n.replace("\x01", "").replace("\x02", "")
     if isinstance(n, list):
         return "".join(texto(x) for x in n)
     if isinstance(n, dict):
-        if n.get("tag") in ("rt", "rp", "img"):
+        if n.get("tag") == "img" or n.get("type") == "image":
+            return marca_imagen(n)
+        if n.get("tag") in ("rt", "rp"):
             return ""
         t = texto(n.get("content"))
         # bloques: salto de línea (los glosarios de Jitendex lo vuelven a juntar en una sola línea)
@@ -94,6 +116,8 @@ def acepciones(defs):
         elif isinstance(d, dict):
             if d.get("type") == "text" and renglones(d.get("text") or ""):
                 lineas.append(([], renglones(d["text"])))
+            elif d.get("type") == "image" and marca_imagen(d):
+                lineas.append(([], marca_imagen(d)))
             elif d.get("type") == "structured-content":
                 antes = len(lineas)
                 visitar(d.get("content"))
@@ -174,6 +198,9 @@ def main():
             except (KeyError, ValueError, AttributeError):
                 pass
             titulos.append(str(titulo).strip() if titulo else re.sub(r"\.zip$", "", ruta.rsplit("/", 1)[-1]))
+            # las rutas de las imágenes son relativas a donde está index.json
+            raiz = min(indices, key=len).rsplit("/", 1)[0] + "/" if indices and "/" in min(indices, key=len) else ""
+            IMAGENES.clear()
             for (termino, lectura, valor, texto_) in freqs:
                 idx = len(entradas)
                 entradas.append((termino, lectura if lectura != termino else "", "", texto_, valor, ndic))
@@ -209,6 +236,22 @@ def main():
                         if s and s not in vistas:
                             vistas.add(s)
                             claves[s].append(idx)
+            if IMAGENES:
+                carpeta = re.sub(r"\.ydx$", "", salida) + ".img"
+                if ndic == 0 and os.path.isdir(carpeta):
+                    shutil.rmtree(carpeta)  # de una importación anterior a la misma salida
+                nimg = 0
+                for r in sorted(IMAGENES):
+                    try:
+                        datos = zf.read(raiz + r)
+                    except KeyError:
+                        continue  # la glosa la nombra pero el .zip no la trae: el popup la saltea
+                    destino = os.path.join(carpeta, r)
+                    os.makedirs(os.path.dirname(destino), exist_ok=True)
+                    with open(destino, "wb") as fi:
+                        fi.write(datos)
+                    nimg += 1
+                print(f"{ruta}: {nimg} imágenes en {carpeta}", file=sys.stderr)
         print(f"{ruta}: {len(entradas)} entradas, {len(claves)} claves", file=sys.stderr)
 
     strings = bytearray(b"\0")

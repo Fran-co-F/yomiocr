@@ -23,7 +23,7 @@ definición al lado de la palabra; al soltar Shift el popup queda fijo y podés 
 
 - **Hyprland** (usa su socket IPC para el cursor y los monitores, y su protocolo de atajos globales).
 - Bibliotecas: `wayland`, EGL/GLES2 (`libglvnd`/Mesa), `freetype2`, `harfbuzz`, `fontconfig`,
-  `json-c`, `libxkbcommon`, `libsystemd` (bandeja por D-Bus), `libjpeg`; `wayland-scanner` para
+  `json-c`, `libxkbcommon`, `libsystemd` (bandeja por D-Bus), `libjpeg`, `libpng`; `wayland-scanner` para
   compilar.
 - `python3` (para importar diccionarios) y `xdg-desktop-portal` con un backend que tenga selector
   de archivos (GTK, KDE...), para elegir el `.zip` desde la configuración.
@@ -38,7 +38,7 @@ definición al lado de la palabra; al soltar Shift el popup queda fijo y podés 
 En Arch:
 
     pacman -S wayland libglvnd freetype2 harfbuzz fontconfig json-c libxkbcommon systemd-libs \
-              libjpeg-turbo onnxruntime-cpu noto-fonts-cjk python
+              libjpeg-turbo libpng onnxruntime-cpu noto-fonts-cjk python
 
 ## Instalar
 
@@ -83,10 +83,14 @@ Y que arranque con la sesión (`yomiocr` queda en la bandeja del sistema).
   último Shift, no se vuelve a detectar.
 - **Diccionarios** (pestaña *Diccionarios*): agregar (selector de archivos del sistema por
   `xdg-desktop-portal`; la importación corre aparte, Jitendex tarda unos 15 s), activar o desactivar,
-  ordenar (el de arriba aparece primero en el popup) y borrar. Con más de uno activo, el popup dice
-  de qué diccionario sale cada definición. Los cambios se toman en el próximo Shift. Los índices
-  quedan en `~/.local/share/yomiocr/diccionarios/` y la lista en `~/.config/yomiocr/diccionarios.ini`.
-  Sirven los diccionarios de palabras (no los de kanji ni los de frecuencias).
+  ordenar (el de arriba aparece primero en el popup) y borrar. Como en Yomitan, cada palabra aparece
+  una vez con las definiciones de todos los diccionarios que la traen, cada bloque con el nombre de
+  su diccionario, y «+ Anki» las agrega todas. Las imágenes de los diccionarios (ilustraciones,
+  orden de trazos, íconos dentro del texto; PNG y JPEG) se ven en el popup y se suben a Anki. Los de
+  frecuencias (JPDB...) se muestran como etiqueta debajo de la palabra. Los cambios se toman en el
+  próximo Shift. Los índices quedan en `~/.local/share/yomiocr/diccionarios/` (las imágenes en una
+  carpeta `.img` al lado) y la lista en `~/.config/yomiocr/diccionarios.ini`. Los de kanji y de
+  acento todavía no sirven.
 - **Anki**: URL, clave (apiKey), mazo, tipo de nota, campos, imagen (la línea, la pantalla o las dos),
   etiquetas y repetidas, desde la pestaña *Anki*. Si existe `~/.config/meikipop/config.ini`, la
   primera vez se importa su sección `[Anki]`. La oración que va a Anki se corta antes de los bloques

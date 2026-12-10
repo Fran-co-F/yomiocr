@@ -3,6 +3,7 @@
 #include "diccionarios.h"
 
 #include <dirent.h>
+#include <ftw.h>
 #include <libgen.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,6 +62,31 @@ void dics_nombre_corto(const char *nombre, char *o, size_t cap)
 }
 
 static void ruta_lista(char *o, size_t cap) { xdg("XDG_CONFIG_HOME", ".config", "/diccionarios.ini", o, cap); }
+
+void dics_carpeta_img(const char *ydx, char *o, size_t cap)
+{
+    size_t l = strlen(ydx);
+    if (l > 4 && !strcmp(ydx + l - 4, ".ydx")) l -= 4;
+    snprintf(o, cap, "%.*s.img", (int)l, ydx);
+}
+
+static int borrar_uno(const char *ruta, const struct stat *st, int tipo, struct FTW *f)
+{
+    (void)st;
+    (void)tipo;
+    (void)f;
+    return remove(ruta);
+}
+
+int dics_borrar_img(const char *ydx)
+{
+    char c[PATH_MAX];
+    struct stat st;
+    dics_carpeta_img(ydx, c, sizeof c);
+    if (lstat(c, &st) || !S_ISDIR(st.st_mode)) return 0;
+    /* de adentro hacia afuera, sin seguir enlaces */
+    return nftw(c, borrar_uno, 16, FTW_DEPTH | FTW_PHYS);
+}
 
 const char *dics_carpeta(void)
 {

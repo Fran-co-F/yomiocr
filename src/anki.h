@@ -22,6 +22,9 @@ typedef struct {
 int anki_existe(const char *termino, const char *lectura, char *err, size_t cap_err);
 /* Lo mismo para n palabras de una vez (2 pedidos a Anki en total): existe[i] = 1/0. -1 si error. */
 int anki_existen(const char *const *terminos, const char *const *lecturas, int n, int *existe, char *err, size_t cap_err); /* -1: el motivo queda en err */
+/* Sube un archivo (las imágenes de los diccionarios) a la carpeta de medios de Anki con ese nombre;
+ * si ya hay uno con el mismo nombre, Anki lo reemplaza. 0 o -1 con el motivo en err. */
+int anki_subir_archivo(const char *ruta, const char *nombre, char *err, size_t cap_err);
 /* Agrega la nota. Devuelve el id (>0) o -1 dejando el motivo en err. */
 long long anki_agregar(const NotaAnki *n, char *err, size_t cap_err);
 /* Abre el navegador de Anki en las notas de ese término (lo que hace "✓ Anki" en meikipop). */

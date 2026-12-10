@@ -342,7 +342,19 @@ static float componer_popup(void)
             const char *q = strchr(p, '\n');
             int l = q ? (int)(q - p) : (int)strlen(p);
             int nota = l > 3 && !strncmp(p, "   ", 3);
-            y += componer(fuente, &g_popup, p, l, nota ? pl : pg, nota ? C_NOTA : C_GLOSA, nota ? pad + 18 * (float)e : pad,
+            /* sin las marcas de imagen ("\x01...\x02"): este popup no las dibuja */
+            char sin[2048];
+            int k = 0, hubo = 0;
+            for (int j = 0; j < l && k + 1 < (int)sizeof sin; j++) {
+                const char *fin = p[j] == '\x01' ? memchr(p + j, '\x02', (size_t)(l - j)) : NULL;
+                if (fin) j = (int)(fin - p), hubo = 1;
+                else sin[k++] = p[j];
+            }
+            if (hubo && !k) { /* solo había una imagen */
+                p += l + (q ? 1 : 0);
+                continue;
+            }
+            y += componer(fuente, &g_popup, hubo ? sin : p, hubo ? k : l, nota ? pl : pg, nota ? C_NOTA : C_GLOSA, nota ? pad + 18 * (float)e : pad,
                           y, nota ? w - 18 * (float)e : w, 0, NULL);
             p += l + (q ? 1 : 0);
         }

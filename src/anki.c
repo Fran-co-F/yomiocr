@@ -578,6 +578,46 @@ static int guardar_imagen(const Imagen *im, char tipo, int max_ancho, char *html
     return 0;
 }
 
+int anki_subir_archivo(const char *ruta, const char *nombre, char *err, size_t caperr)
+{
+    FILE *f = fopen(ruta, "rb");
+    if (!f) {
+        snprintf(err, caperr, "no pude abrir %s", ruta);
+        return -1;
+    }
+    unsigned char *d = NULL;
+    size_t n = 0, cap = 0, r;
+    do { /* las imágenes de diccionario son chicas: entera a memoria */
+        if (n + 65536 > cap) {
+            unsigned char *x = realloc(d, cap = cap ? cap * 2 : 65536);
+            if (!x || cap > (16u << 20)) {
+                free(x ? x : d);
+                fclose(f);
+                snprintf(err, caperr, "%s es demasiado grande", ruta);
+                return -1;
+            }
+            d = x;
+        }
+        r = fread(d + n, 1, cap - n, f);
+        n += r;
+    } while (r > 0);
+    fclose(f);
+    char *b64 = base64(d, n);
+    free(d);
+    if (!b64) {
+        snprintf(err, caperr, "sin memoria para codificar la imagen");
+        return -1;
+    }
+    json_object *p = json_object_new_object();
+    json_object_object_add(p, "filename", json_object_new_string(nombre));
+    json_object_object_add(p, "data", json_object_new_string(b64));
+    free(b64);
+    json_object *res = invocar("storeMediaFile", p, err, caperr);
+    if (!res) return -1;
+    json_object_put(res);
+    return 0;
+}
+
 static void poner(json_object *campos_nota, json_object *campos, const char *configurado, const char *valor,
                   char *faltan, size_t cap)
 {

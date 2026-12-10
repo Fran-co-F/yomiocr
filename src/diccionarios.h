@@ -27,6 +27,10 @@ const char *dics_carpeta(void);
 /* Cambia cada vez que se guarda la lista: para que el popup sepa cuándo recargar. */
 long long dics_version(void);
 
+/* Las imágenes de un diccionario las deja el importador en una carpeta al lado: x.ydx -> x.img. */
+void dics_carpeta_img(const char *ydx, char *o, size_t cap);
+int dics_borrar_img(const char *ydx); /* la borra entera; 0 si no existe */
+
 /* Nombre para el popup, sin la fecha o versión que suelen traer: "Jitendex [2023-12-12]" -> "Jitendex". */
 void dics_nombre_corto(const char *nombre, char *o, size_t cap);
 

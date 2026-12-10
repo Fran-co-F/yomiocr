@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <getopt.h>
 #include <glob.h>
@@ -81,6 +82,7 @@ static struct {
 static Dic dics[MAX_DICS];      /* los activos de palabras, en orden de prioridad */
 static char dnombre[MAX_DICS][64];
 static int ndics;
+static char dimg[MAX_DICS][PATH_MAX]; /* carpeta de imágenes de cada uno ("" si no trae) */
 static Dic freqs[MAX_DICS];     /* los activos de frecuencias (JPDB...): etiquetas bajo la palabra */
 static char fnombre[MAX_DICS][64];
 static int nfreqs;
@@ -243,6 +245,144 @@ static float seps[64]; /* y (en píxeles del buffer) de las líneas que separan 
 static int nseps;
 
 /* Compone el contenido en glifos y devuelve el alto lógico. */
+/* ---------- imágenes de los diccionarios ---------- */
+
+/* Caché: se decodifican al armar el popup (hace falta el tamaño) y pasan a textura al dibujar. */
+#define MAX_IMG 48
+typedef struct {
+    char ruta[PATH_MAX];
+    int w, h, mala; /* mala: no se pudo leer (no reintentar) */
+    uint8_t *rgba;  /* hasta que se sube como textura */
+    unsigned tex, uso;
+} Img;
+static Img imgs[MAX_IMG];
+static unsigned reloj_img;
+static unsigned tex_a_borrar[MAX_IMG]; /* se borran al dibujar, con el contexto GL activo */
+static int ntex_a_borrar;
+
+static Img *imagen_de(int dic, const char *rel, size_t lrel)
+{
+    char ruta[PATH_MAX];
+    if (!dimg[dic][0]) return NULL;
+    snprintf(ruta, sizeof ruta, "%s/%.*s", dimg[dic], (int)lrel, rel);
+    Img *libre = &imgs[0];
+    for (int i = 0; i < MAX_IMG; i++) {
+        if (imgs[i].ruta[0] && !strcmp(imgs[i].ruta, ruta)) {
+            imgs[i].uso = ++reloj_img;
+            return imgs[i].mala ? NULL : &imgs[i];
+        }
+        if (imgs[i].uso < libre->uso) libre = &imgs[i]; /* la usada hace más tiempo */
+    }
+    if (libre->tex && ntex_a_borrar < MAX_IMG) tex_a_borrar[ntex_a_borrar++] = libre->tex;
+    free(libre->rgba);
+    memset(libre, 0, sizeof *libre);
+    snprintf(libre->ruta, sizeof libre->ruta, "%s", ruta);
+    libre->uso = ++reloj_img;
+    libre->rgba = imagen_rgba_leer(ruta, 4096, &libre->w, &libre->h);
+    libre->mala = !libre->rgba;
+    if (libre->mala && cfg.verbose) fprintf(stderr, "imagen: no pude leer %s\n", ruta);
+    return libre->mala ? NULL : libre;
+}
+
+/* Las imágenes ubicadas en el popup actual. */
+typedef struct {
+    Img *im;
+    float x, y, w, h;
+} ImgPuesta;
+static ImgPuesta puestas[32];
+static int npuestas;
+
+/* Una marca de imagen de la glosa: "\x01ruta|ancho|alto|unidad\x02". Devuelve el largo de la marca. */
+typedef struct {
+    const char *ruta;
+    size_t lruta;
+    float ancho, alto; /* 0 si no viene */
+    int em;
+} Marca;
+static size_t leer_marca(const char *p, size_t l, Marca *m)
+{
+    const char *fin = memchr(p, '\x02', l);
+    if (p[0] != '\x01' || !fin) return 0;
+    const char *c1 = memchr(p, '|', (size_t)(fin - p));
+    const char *c2 = c1 ? memchr(c1 + 1, '|', (size_t)(fin - c1 - 1)) : NULL;
+    const char *c3 = c2 ? memchr(c2 + 1, '|', (size_t)(fin - c2 - 1)) : NULL;
+    if (!c3) return (size_t)(fin - p) + 1; /* marca rota: se saltea */
+    m->ruta = p + 1;
+    m->lruta = (size_t)(c1 - p - 1);
+    m->ancho = strtof(c1 + 1, NULL);
+    m->alto = strtof(c2 + 1, NULL);
+    m->em = !strncmp(c3 + 1, "em", 2);
+    return (size_t)(fin - p) + 1;
+}
+
+/* Tamaño en pantalla de una imagen: el que pide el diccionario (em = tamaño de letra) o el natural,
+ * respetando la proporción si falta un lado. */
+static void tamano_imagen(const Marca *m, const Img *im, float px, float E, float *w, float *h)
+{
+    float u = m->em ? px : E;
+    *w = m->ancho * u;
+    *h = m->alto * u;
+    float prop = im && im->h ? (float)im->w / (float)im->h : 1;
+    if (*w <= 0 && *h <= 0) {
+        *w = im ? (float)im->w * E : 0;
+        *h = im ? (float)im->h * E : 0;
+    } else if (*w <= 0) {
+        *w = *h * prop;
+    } else if (*h <= 0) {
+        *h = *w / prop;
+    }
+}
+
+/*
+ * Un renglón de la glosa con imágenes. Si la imagen está sola en el renglón (ilustraciones, orden de
+ * trazos) va como bloque, achicada para que entre; si no (íconos, caracteres que no están en Unicode)
+ * va dentro del texto. Devuelve el alto usado.
+ */
+static float componer_renglon(int dic, const char *p, int l, int px, uint32_t color, float x, float y, float maxw, float E)
+{
+    char txt[2048];
+    float anchos[16], altos[16];
+    Img *ims[16];
+    int nobj = 0, k = 0, solo_blancos = 1;
+    for (int i = 0; i < l && k + 4 < (int)sizeof txt;) {
+        Marca m = {0};
+        size_t lm = p[i] == '\x01' ? leer_marca(p + i, (size_t)(l - i), &m) : 0;
+        if (!lm) {
+            if (p[i] != ' ') solo_blancos = 0;
+            txt[k++] = p[i++];
+            continue;
+        }
+        i += (int)lm;
+        if (!m.ruta || nobj >= 16) continue;
+        ims[nobj] = imagen_de(dic, m.ruta, m.lruta);
+        tamano_imagen(&m, ims[nobj], (float)px, E, &anchos[nobj], &altos[nobj]);
+        if (!ims[nobj]) anchos[nobj] = 0;
+        memcpy(txt + k, "\xEF\xBF\xBC", 3); /* U+FFFC: el lugar de la imagen */
+        k += 3;
+        nobj++;
+    }
+    txt[k] = 0;
+    if (nobj == 1 && solo_blancos) { /* bloque */
+        if (!ims[0] || npuestas >= 32) return 0;
+        float w = anchos[0], h = altos[0], tope = 240 * E;
+        if (w > maxw) { h *= maxw / w; w = maxw; }
+        if (h > tope) { w *= tope / h; h = tope; }
+        puestas[npuestas++] = (ImgPuesta){ims[0], x, y + 3 * E, w, h};
+        return h + 8 * E;
+    }
+    int g0 = glifos.n;
+    float alto = componer_obj(fuente, &glifos, txt, k, px, color, x, y, maxw, 0, NULL, anchos, nobj);
+    for (int g = g0; g < glifos.n; g++) {
+        const Glifo *gl = &glifos.g[g];
+        if (!(gl->gid & GLIFO_OBJETO)) continue;
+        int o = (int)(gl->gid & 0xFF);
+        if (o >= nobj || !ims[o] || npuestas >= 32) continue;
+        float h = altos[o], arriba = gl->y - (float)px * 1.12f, lh = (float)px * 1.45f; /* centrada en el renglón */
+        puestas[npuestas++] = (ImgPuesta){ims[o], gl->x, arriba + (lh - h) / 2, anchos[o], h};
+    }
+    return alto;
+}
+
 /* Etiquetas de frecuencia (rectángulos de fondo; el texto va en glifos). */
 typedef struct { float x, y, w, h; } Chip;
 static Chip chips[32];
@@ -297,6 +437,7 @@ static int componer_popup(void)
     nbotones = 0;
     nseps = 0;
     nchips = 0;
+    npuestas = 0;
     if (!ndics) { /* si no, Shift no mostraría nada y no se entendería por qué */
         const char *t = "No hay diccionarios activos: agregá uno en la configuración (clic en el ícono de la bandeja).";
         y += componer(fuente, &glifos, t, (int)strlen(t), pl, C_AVISO, pad, y, w, 0, NULL);
@@ -374,8 +515,12 @@ static int componer_popup(void)
             for (const char *p = entrada_de(r).glosa; *p && y < limite;) {
                 const char *q = strchr(p, '\n');
                 int l = q ? (int)(q - p) : (int)strlen(p), nota = l > 3 && !strncmp(p, "   ", 3);
-                y += componer(fuente, &glifos, p, l, nota ? pl : pg, nota ? C_NOTA : C_GLOSA,
-                              nota ? pad + POP_NOTA_INDENT * E : pad, y, nota ? w - POP_NOTA_INDENT * E : w, 0, NULL);
+                if (memchr(p, '\x01', (size_t)l)) /* con imágenes */
+                    y += componer_renglon(res[r].dic, p, l, nota ? pl : pg, nota ? C_NOTA : C_GLOSA,
+                                          nota ? pad + POP_NOTA_INDENT * E : pad, y, nota ? w - POP_NOTA_INDENT * E : w, E);
+                else
+                    y += componer(fuente, &glifos, p, l, nota ? pl : pg, nota ? C_NOTA : C_GLOSA,
+                                  nota ? pad + POP_NOTA_INDENT * E : pad, y, nota ? w - POP_NOTA_INDENT * E : w, 0, NULL);
                 p += l + (q ? 1 : 0);
             }
         }
@@ -399,6 +544,17 @@ static void pintar(Sup *s)
         uint32_t c = st == A_EXISTE || st == A_AGREGADA ? C_BOTON_OK : st == A_ERROR ? C_BOTON_MAL : C_BOTON;
         if (i == encima && st != A_ENVIANDO) c = st == A_EXISTE || st == A_AGREGADA ? C_BOTON_OK_ENCIMA : C_BOTON_ENCIMA;
         dibujo_rect(botones[i].x, botones[i].y, botones[i].w, botones[i].h, POP_RADIO_BTN * E, c);
+    }
+    for (int k = 0; k < ntex_a_borrar; k++) dibujo_textura_borrar(tex_a_borrar[k]);
+    ntex_a_borrar = 0;
+    for (int k = 0; k < npuestas; k++) {
+        Img *im = puestas[k].im;
+        if (!im->tex && im->rgba) { /* primera vez que se dibuja: a textura y fuera la copia */
+            im->tex = dibujo_textura_crear(im->rgba, im->w, im->h);
+            free(im->rgba);
+            im->rgba = NULL;
+        }
+        if (im->tex) dibujo_textura(im->tex, puestas[k].x, puestas[k].y, puestas[k].w, puestas[k].h);
     }
     for (int k = 0; k < nchips; k++) dibujo_rect(chips[k].x, chips[k].y, chips[k].w, chips[k].h, 4 * E, C_SEPARADOR);
     for (int k = 0; k < nseps; k++) dibujo_rect(POP_PAD * E, seps[k], (float)s->bw - 2 * POP_PAD * E, E, 0, C_SEPARADOR);
@@ -816,9 +972,60 @@ static int numero_acepcion(const char *p, size_t l)
  * la lista ya numera), y el texto libre de los monolingües como párrafo con <br> (no un <li> por
  * renglón). Un renglón sin número después de una acepción sigue esa acepción.
  */
-static void glosa_html(Texto *t, const char *glosa)
+/* Una imagen de la glosa para Anki: la sube con un nombre fijo por diccionario y archivo (Anki no
+ * guarda dos copias si se repite) y pone el <img>. Si no se puede, la saltea. */
+static void imagen_html(Texto *t, int dic, const Marca *m)
+{
+    char rel[PATH_MAX], ruta[PATH_MAX * 2], nombre[512], err[256];
+    if (!dimg[dic][0] || m->lruta >= sizeof rel) return;
+    memcpy(rel, m->ruta, m->lruta);
+    rel[m->lruta] = 0;
+    snprintf(ruta, sizeof ruta, "%s/%s", dimg[dic], rel);
+    /* yomiocr_<carpeta del diccionario>_<ruta con _ en vez de />, solo con caracteres seguros */
+    const char *b = strrchr(dimg[dic], '/');
+    b = b ? b + 1 : dimg[dic];
+    int lb = (int)strlen(b) - 4; /* sin el ".img" */
+    snprintf(nombre, sizeof nombre, "yomiocr_%.*s_%.300s", lb > 0 && lb < 100 ? lb : 100, b, rel);
+    for (char *c = nombre; *c; c++)
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '.' || *c == '-'))
+            *c = '_';
+    if (anki_subir_archivo(ruta, nombre, err, sizeof err)) {
+        fprintf(stderr, "Anki: sin imagen: %s\n", err);
+        return;
+    }
+    char tag[700];
+    if (m->em && m->alto > 0) /* dentro del texto, del alto de la letra */
+        snprintf(tag, sizeof tag, "<img src=\"%s\" style=\"height:%gem;vertical-align:middle\">", nombre, m->alto);
+    else if (m->em && m->ancho > 0)
+        snprintf(tag, sizeof tag, "<img src=\"%s\" style=\"width:%gem;vertical-align:middle\">", nombre, m->ancho);
+    else
+        snprintf(tag, sizeof tag, "<img src=\"%s\" style=\"max-width:100%%\">", nombre);
+    texto_poner(t, tag);
+}
+
+/* Un renglón de la glosa en HTML: el texto escapado y las marcas de imagen como <img>. */
+static void renglon_html(Texto *t, int dic, const char *p, size_t l)
 {
     char esc[4096];
+    while (l) {
+        const char *m = memchr(p, '\x01', l);
+        size_t n = m ? (size_t)(m - p) : l;
+        html_escapar(p, n, esc, sizeof esc);
+        texto_poner(t, esc);
+        p += n;
+        l -= n;
+        if (!l) break;
+        Marca mk = {0};
+        size_t lm = leer_marca(p, l, &mk);
+        if (!lm) lm = 1; /* \x01 suelto: fuera */
+        if (mk.ruta) imagen_html(t, dic, &mk);
+        p += lm;
+        l -= lm;
+    }
+}
+
+static void glosa_html(Texto *t, int dic, const char *glosa)
+{
     int numeradas = 0, en_lista = 0, abierto = 0; /* abierto: hay un <li> o <div> sin cerrar */
     for (const char *p = glosa; *p;) {
         const char *q = strchr(p, '\n');
@@ -835,7 +1042,6 @@ static void glosa_html(Texto *t, const char *glosa)
         size_t l = q ? (size_t)(q - p) : strlen(p);
         if (strncmp(p, "   ", 3)) { /* las notas (※) no van a Anki */
             int nb = numero_acepcion(p, l);
-            html_escapar(p + nb, l - (size_t)nb, esc, sizeof esc);
             if (nb || (numeradas && !abierto) || (!numeradas && !abierto)) {
                 if (abierto) texto_poner(t, en_lista ? "</li>" : "</div>");
                 texto_poner(t, en_lista ? "<li>" : "<div>");
@@ -843,7 +1049,7 @@ static void glosa_html(Texto *t, const char *glosa)
             } else {
                 texto_poner(t, "<br>");
             }
-            texto_poner(t, esc);
+            renglon_html(t, dic, p + nb, l - (size_t)nb);
         }
         p += l + (q ? 1 : 0);
     }
@@ -867,7 +1073,7 @@ static void agregar_a_anki(int g)
             texto_poner(&sig, esc);
             texto_poner(&sig, ")</i></div>");
         }
-        glosa_html(&sig, entrada_de(r).glosa);
+        glosa_html(&sig, res[r].dic, entrada_de(r).glosa);
     }
     /* Oración: la línea con la parte encontrada en negrita, sin la basura latina de los costados
      * (subtítulos en romaji/traducción que el OCR pega al japonés). */
@@ -1106,6 +1312,10 @@ static void cargar_diccionarios(void)
                 continue;
             }
             dics_nombre_corto(l[i].nombre, dnombre[ndics], sizeof dnombre[ndics]);
+            /* las imágenes que extrajo el importador: x.ydx -> x.img/ */
+            struct stat st;
+            dics_carpeta_img(l[i].ruta, dimg[ndics], sizeof dimg[ndics]);
+            if (stat(dimg[ndics], &st) || !S_ISDIR(st.st_mode)) dimg[ndics][0] = 0;
             ndics++;
         }
     if (cfg.verbose || !ndics)
