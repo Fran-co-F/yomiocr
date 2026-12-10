@@ -192,9 +192,60 @@ static void escapar(const char *s, char *o, size_t cap)
     o[k] = 0;
 }
 
+/*
+ * Texto "limpio" de un campo o término, para comparar: sin etiquetas HTML, &nbsp; como espacio y
+ * sin espacios (ASCII ni el japonés 　) a los costados.
+ */
+static void limpiar(const char *s, char *o, size_t cap)
+{
+    size_t k = 0;
+    while (*s && k + 1 < cap) {
+        if (*s == '<') { /* etiqueta: se saltea entera */
+            const char *f = strchr(s, '>');
+            if (f) {
+                s = f + 1;
+                continue;
+            }
+        }
+        if (!strncmp(s, "&nbsp;", 6)) {
+            o[k++] = ' ';
+            s += 6;
+            continue;
+        }
+        o[k++] = *s++;
+    }
+    o[k] = 0;
+    char *a = o;
+    for (;;) { /* puntas: espacio ASCII o U+3000 (E3 80 80) */
+        if (*a == ' ' || *a == '\t' || *a == '\n' || *a == '\r') a++;
+        else if (!strncmp(a, "\xE3\x80\x80", 3)) a += 3;
+        else break;
+    }
+    size_t n = strlen(a);
+    for (;;) {
+        if (n && (a[n - 1] == ' ' || a[n - 1] == '\t' || a[n - 1] == '\n' || a[n - 1] == '\r')) n--;
+        else if (n >= 3 && !strncmp(a + n - 3, "\xE3\x80\x80", 3)) n -= 3;
+        else break;
+    }
+    memmove(o, a, n);
+    o[n] = 0;
+}
+
+static json_object *consulta(const char *campo_e, const char *patron, char *err, size_t cap)
+{
+    char mazo_e[512], q[1400];
+    escapar(aj.mazo, mazo_e, sizeof mazo_e);
+    if (aj.alcance_mazo) snprintf(q, sizeof q, "\"deck:%s\" \"%s:%s\"", mazo_e, campo_e, patron);
+    else snprintf(q, sizeof q, "\"%s:%s\"", campo_e, patron);
+    json_object *p = json_object_new_object();
+    json_object_object_add(p, "query", json_object_new_string(q));
+    return invocar("findNotes", p, err, cap);
+}
+
+/* Notas cuyo campo de palabra es el término, ignorando espacios y HTML alrededor. */
 static json_object *buscar_notas(const char *termino, char *err, size_t cap)
 {
-    char campo_e[128], term_e[512], mazo_e[512], q[1400];
+    char campo_e[128], limpio[512], term_e[1100], patron[1200];
     json_object *campos = campos_modelo(err, cap);
     if (!campos) return NULL;
     const char *campo = resolver(campos, aj.c_palabra);
@@ -203,13 +254,35 @@ static json_object *buscar_notas(const char *termino, char *err, size_t cap)
         return NULL;
     }
     escapar(campo, campo_e, sizeof campo_e);
-    escapar(termino, term_e, sizeof term_e);
-    escapar(aj.mazo, mazo_e, sizeof mazo_e);
-    if (aj.alcance_mazo) snprintf(q, sizeof q, "\"deck:%s\" \"%s:%s\"", mazo_e, campo_e, term_e);
-    else snprintf(q, sizeof q, "\"%s:%s\"", campo_e, term_e);
+    limpiar(termino, limpio, sizeof limpio);
+    escapar(limpio, term_e, sizeof term_e);
+
+    /* 1) exacta: el caso normal, una sola consulta */
+    json_object *ids = consulta(campo_e, term_e, err, cap);
+    if (!ids || (json_object_is_type(ids, json_type_array) && json_object_array_length(ids) > 0)) return ids;
+    json_object_put(ids);
+
+    /* 2) el campo contiene el término: traer esas notas y comparar el campo limpio */
+    snprintf(patron, sizeof patron, "*%s*", term_e);
+    json_object *cand = consulta(campo_e, patron, err, cap);
+    if (!cand || !json_object_is_type(cand, json_type_array) || !json_object_array_length(cand)) return cand;
+    if (json_object_array_length(cand) > 300) json_object_array_del_idx(cand, 300, json_object_array_length(cand) - 300);
     json_object *p = json_object_new_object();
-    json_object_object_add(p, "query", json_object_new_string(q));
-    return invocar("findNotes", p, err, cap);
+    json_object_object_add(p, "notes", cand); /* p se queda con cand */
+    json_object *info = invocar("notesInfo", p, err, cap);
+    if (!info) return NULL;
+    json_object *out = json_object_new_array();
+    for (size_t i = 0; json_object_is_type(info, json_type_array) && i < json_object_array_length(info); i++) {
+        json_object *n = json_object_array_get_idx(info, i), *fs, *f, *v, *id;
+        if (!json_object_object_get_ex(n, "fields", &fs) || !json_object_object_get_ex(fs, campo, &f) ||
+            !json_object_object_get_ex(f, "value", &v) || !json_object_object_get_ex(n, "noteId", &id))
+            continue;
+        char val[1024];
+        limpiar(json_object_get_string(v), val, sizeof val);
+        if (!strcmp(val, limpio)) json_object_array_add(out, json_object_get(id));
+    }
+    json_object_put(info);
+    return out;
 }
 
 int anki_existe(const char *termino, char *err, size_t cap)
