@@ -1,0 +1,895 @@
+/*
+ * yomiocr: popup de diccionario sobre cualquier cosa en pantalla, como meikipop, en C.
+ *
+ *   Shift apretado  -> captura el monitor (grim), detecta líneas (OCR), y mientras lo mantenés
+ *                      busca la palabra bajo el mouse y muestra el popup al lado.
+ *   Soltar Shift    -> el popup queda quieto y se vuelve clickeable: "＋ Anki" agrega la nota,
+ *                      "✓ Anki" abre las que ya tenés; la rueda pasa entradas. Se cierra al salir
+ *                      del popup o al alejar el mouse.
+ *
+ * Un solo hilo: poll() sobre el socket de Wayland, los teclados (evdev) y un timer de 60 Hz que
+ * solo corre mientras hay algo que seguir. En reposo no consume CPU, y tras unos minutos sin
+ * Shift descarga los modelos de OCR (vuelven a cargarse, ~0.3 s, al próximo Shift).
+ *
+ *   yomiocr -c      -> la ventana de configuración.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/file.h>
+#include <sys/wait.h>
+#include <getopt.h>
+#include <glob.h>
+#include <libgen.h>
+#include <limits.h>
+#include <linux/input-event-codes.h>
+#include <math.h>
+#include <poll.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/timerfd.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "ajustes.h"
+#include "anki.h"
+#include "tray.h"
+#include "buscar.h"
+#include "captura.h"
+#include "hypr.h"
+#include "ocr.h"
+#include "tecla.h"
+#include "texto.h"
+#include "utf8.h"
+#include "wl.h"
+
+/* ---------- aspecto ---------- */
+
+/* Tamaños, ancho, etc. vienen de ajustes.c (aj); acá solo lo que se pasa por la línea de comandos. */
+static struct {
+    const char *fuente;
+    int verbose;
+} cfg = {"Noto Sans CJK JP", 0};
+
+#define C_FONDO 0x1c1c25f5u
+#define C_BORDE 0x5b5b78ffu
+#define C_BORDE_FIJO 0x8a8ab8ffu
+#define C_TITULO 0xffffffffu
+#define C_LECTURA 0xa9b8d6ffu
+#define C_PROCESO 0xd6b56cffu
+#define C_GLOSA 0xe3e3e8ffu
+#define C_NOTA 0x9a9aa8ffu
+#define C_SEPARADOR 0x3a3a4cffu
+#define C_BOTON 0x2f3550ffu
+#define C_BOTON_OK 0x2c4a33ffu
+#define C_BOTON_TXT 0xdfe6ffffu
+#define C_BOTON_MAL 0x5a2c33ffu
+#define C_BOTON_ENCIMA 0x434b72ffu
+#define C_BOTON_OK_ENCIMA 0x3a6344ffu
+#define C_AVISO 0xe58a8affu
+
+/* ---------- estado ---------- */
+
+static Dic dic;
+static Deconj *dc;
+static Fuente *fuente;
+static Ocr *ocr;             /* NULL mientras los modelos están descargados */
+static char ruta_det[PATH_MAX], ruta_rec[PATH_MAX], ruta_vrec[PATH_MAX]; /* ruta_vrec vacía: sin vertical */
+static int anki_on;
+static char anki_msg[512];   /* último error de Anki: se muestra arriba del popup */
+
+enum { INACTIVO, ESCANEANDO, FIJO } estado;
+
+static Imagen captura;       /* última captura del monitor (resolución física) */
+static Monitor mon;          /* monitor capturado */
+static Linea lineas[64];
+static int nlineas;
+
+static int hit_linea = -1, hit_car = -1; /* carácter bajo el mouse */
+static char texto_linea[OCR_MAX_CARS * 4 + 1];
+static int offs[OCR_MAX_CARS + 1];        /* offset en bytes de cada carácter dentro de texto_linea */
+
+static Resultado res[64];
+static int nres, scroll;
+enum { A_NADA, A_NUEVA, A_EXISTE, A_AGREGADA, A_ERROR, A_ENVIANDO };
+static int anki_estado[64];
+
+static Sup popup;
+static int popup_vivo, popup_x, popup_y, popup_dentro;
+static Glifos glifos;
+static int encima = -1; /* botón bajo el mouse */
+typedef struct { float x, y, w, h; int entrada; } Boton;
+static Boton botones[16];
+static int nbotones;
+
+static int timer_fd, descarga_fd, prueba;
+static int shift_atajo; /* estado que manda Hyprland por el atajo global */
+static void atajo(int apretado) { shift_atajo = apretado; }
+
+static double ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6;
+}
+
+static void timer(int activo)
+{
+    struct itimerspec it = {{0, activo ? 16000000 : 0}, {0, activo ? 16000000 : 0}};
+    timerfd_settime(timer_fd, 0, &it, NULL);
+}
+
+/* ---------- modelos bajo demanda ---------- */
+
+static int asegurar_ocr(void)
+{
+    if (ocr) return 0;
+    double t = ms();
+    if (!(ocr = ocr_abrir(ruta_det, ruta_rec, ruta_vrec[0] ? ruta_vrec : NULL))) return -1;
+    if (cfg.verbose) fprintf(stderr, "modelos cargados: %.0f ms\n", ms() - t);
+    return 0;
+}
+
+/* Reprograma la descarga: aj.descargar_min después del último uso (0 = nunca). */
+static void programar_descarga(void)
+{
+    struct itimerspec it = {{0, 0}, {aj.descargar_min * 60, 0}};
+    timerfd_settime(descarga_fd, 0, &it, NULL);
+}
+
+static void descargar_ocr(void)
+{
+    if (!ocr) return;
+    if (estado != INACTIVO) { /* justo se está usando: probar de nuevo más tarde */
+        programar_descarga();
+        return;
+    }
+    ocr_cerrar(ocr);
+    ocr = NULL;
+    nlineas = 0; /* las líneas eran de una captura vieja */
+    if (cfg.verbose) fprintf(stderr, "modelos descargados (%d min sin uso)\n", aj.descargar_min);
+}
+
+/* ---------- popup: composición y dibujo ---------- */
+
+/* "past ‹ (stem) ‹ teiru ‹ passive" -> "« passive › teiru › past" */
+static void proceso_legible(const char *p, char *o, size_t cap)
+{
+    const char *pasos[24];
+    int largos[24], n = 0;
+    while (*p && n < 24) {
+        const char *q = strstr(p, " ‹ ");
+        int l = q ? (int)(q - p) : (int)strlen(p);
+        if (l && p[0] != '(') { pasos[n] = p; largos[n] = l; n++; }
+        p += l + (q ? (int)strlen(" ‹ ") : 0);
+    }
+    o[0] = 0;
+    size_t k = 0;
+    for (int i = n - 1; i >= 0 && k < cap; i--)
+        k += (size_t)snprintf(o + k, cap - k, "%s%.*s", i == n - 1 ? "« " : " › ", largos[i], pasos[i]);
+}
+
+static const char *texto_boton(int e)
+{
+    switch (e) {
+    case A_EXISTE: return "✓ Anki";
+    case A_AGREGADA: return "✓ agregada";
+    case A_ERROR: return "× reintentar";
+    case A_ENVIANDO: return "enviando…";
+    default: return "＋ Anki";
+    }
+}
+
+/* Compone el contenido en glifos y devuelve el alto lógico. */
+static int componer_popup(void)
+{
+    double e = popup.escala > 0 ? popup.escala : mon.escala;
+    float E = (float)e, pad = 12 * E, y = 9 * E, w = (float)aj.ancho * E - 2 * pad, a;
+    float limite = (float)aj.alto_max * E;
+    int pt = (int)lround(aj.px_titulo * e), pl = (int)lround((aj.px_glosa - 1) * e), pg = (int)lround(aj.px_glosa * e);
+    glifos.n = 0;
+    nbotones = 0;
+    if (estado == FIJO && anki_on && anki_msg[0]) { /* el error de Anki, arriba y a la vista */
+        char t[600];
+        snprintf(t, sizeof t, "Anki: %s", anki_msg);
+        y += componer(fuente, &glifos, t, (int)strlen(t), pl, C_AVISO, pad, y, w, 0, NULL) + 5 * E;
+    }
+    for (int i = scroll; i < nres && y < limite; i++) {
+        Entrada en = dic_entrada(&dic, res[i].entrada);
+        float alto_t = componer(fuente, &glifos, en.termino, (int)strlen(en.termino), pt, C_TITULO, pad, y, 0, 0, &a);
+        if (en.lectura[0]) {
+            char tmp[256];
+            snprintf(tmp, sizeof tmp, "【%s】", en.lectura);
+            float base = y + (float)pt * 1.12f;
+            componer(fuente, &glifos, tmp, (int)strlen(tmp), pl, C_LECTURA, pad + a + 6 * E, base - (float)pl * 1.12f, 0, 0,
+                     NULL);
+        }
+        if (estado == FIJO && anki_on && nbotones < 16) { /* botón a la derecha del título */
+            const char *t = texto_boton(anki_estado[i]);
+            float bw;
+            Glifos tmpg = {0};
+            componer(fuente, &tmpg, t, (int)strlen(t), pl, C_BOTON_TXT, 0, 0, 0, 0, &bw);
+            free(tmpg.g);
+            Boton *b = &botones[nbotones++];
+            b->w = bw + 14 * E;
+            b->h = (float)pl * 1.6f;
+            b->x = (float)aj.ancho * E - pad - b->w;
+            b->y = y + ((float)pt * 1.3f - b->h) / 2;
+            b->entrada = i;
+            componer(fuente, &glifos, t, (int)strlen(t), pl, C_BOTON_TXT, b->x + 7 * E, b->y + (b->h - (float)pl * 1.45f) / 2,
+                     0, 0, NULL);
+        }
+        y += alto_t;
+        char tmp[256];
+        proceso_legible(res[i].proceso, tmp, sizeof tmp);
+        if (tmp[0]) y += componer(fuente, &glifos, tmp, (int)strlen(tmp), pl, C_PROCESO, pad, y, w, 0, NULL);
+        for (const char *p = en.glosa; *p && y < limite;) {
+            const char *q = strchr(p, '\n');
+            int l = q ? (int)(q - p) : (int)strlen(p), nota = l > 3 && !strncmp(p, "   ", 3);
+            y += componer(fuente, &glifos, p, l, nota ? pl : pg, nota ? C_NOTA : C_GLOSA, nota ? pad + 16 * E : pad, y,
+                          nota ? w - 16 * E : w, 0, NULL);
+            p += l + (q ? 1 : 0);
+        }
+        y += 7 * E;
+    }
+    if (y > limite) y = limite;
+    return (int)(y / E) + 3;
+}
+
+static void pintar(Sup *s)
+{
+    float E = (float)s->escala;
+    dibujo_rect(0, 0, (float)s->bw, (float)s->bh, 9 * E, estado == FIJO ? C_BORDE_FIJO : C_BORDE);
+    dibujo_rect(1.5f * E, 1.5f * E, (float)s->bw - 3 * E, (float)s->bh - 3 * E, 8 * E, C_FONDO);
+    for (int i = 0; i < nbotones; i++) {
+        int st = anki_estado[botones[i].entrada];
+        uint32_t c = st == A_EXISTE || st == A_AGREGADA ? C_BOTON_OK : st == A_ERROR ? C_BOTON_MAL : C_BOTON;
+        if (i == encima && st != A_ENVIANDO) c = st == A_EXISTE || st == A_AGREGADA ? C_BOTON_OK_ENCIMA : C_BOTON_ENCIMA;
+        dibujo_rect(botones[i].x, botones[i].y, botones[i].w, botones[i].h, 5 * E, c);
+    }
+    /* separador fino arriba de cada término menos el primero */
+    int pt = (int)lround(aj.px_titulo * s->escala), primero = 1;
+    for (int k = 0; k < glifos.n; k++) {
+        const Glifo *g = &glifos.g[k];
+        if (g->px == pt && g->color == C_TITULO && fabsf(g->x - 12 * E) < 0.5f) {
+            if (!primero) dibujo_rect(12 * E, g->y - (float)g->px * 1.25f, (float)s->bw - 24 * E, E, 0, C_SEPARADOR);
+            primero = 0;
+        }
+    }
+    dibujo_glifos(fuente, &glifos, 0, glifos.n);
+}
+
+static void refrescar(Sup *s)
+{
+    componer_popup(); /* los glifos dependen de la escala del buffer */
+    sup_pintar(s);
+}
+
+static void ocultar(void)
+{
+    if (!popup_vivo) return;
+    sup_destruir(&popup);
+    popup_vivo = 0;
+    popup_dentro = 0;
+}
+
+/* Muestra/actualiza el popup al lado del carácter (cx0, cy0)-(cx1, cy1), en píxeles de la captura. */
+static void mostrar(const Car *c)
+{
+    double e = mon.escala;
+    int mw = (int)(mon.w / e), mh = (int)(mon.h / e);
+    if (!popup_vivo) {
+        popup.pintar = pintar;
+        popup.refrescar = refrescar;
+        sup_crear(&popup, wl_salida(mon.nombre), ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT,
+                  aj.ancho, 10, e);
+        popup_vivo = 1;
+    }
+    sup_input(&popup, estado == FIJO);
+    int alto = componer_popup();
+    if (c) {
+        int x0 = (int)(c->x0 / e), x1 = (int)(c->x1 / e), y0 = (int)(c->y0 / e), y1 = (int)(c->y1 / e);
+        if (hit_linea >= 0 && lineas[hit_linea].vertical) {
+            popup_x = x1 + 8; /* a la derecha de la columna; si no entra, a la izquierda */
+            if (popup_x + aj.ancho > mw - 4) popup_x = x0 - 8 - aj.ancho;
+            if (popup_x < 4) popup_x = 4;
+            popup_y = y0 - 16;
+            if (popup_y + alto > mh - 4) popup_y = mh - 4 - alto;
+            if (popup_y < 4) popup_y = 4;
+        } else {
+            popup_x = x0 - 16;
+            if (popup_x + aj.ancho > mw - 4) popup_x = mw - 4 - aj.ancho;
+            if (popup_x < 4) popup_x = 4;
+            popup_y = y1 + 8; /* abajo del renglón; si no entra, arriba */
+            if (popup_y + alto > mh - 4) popup_y = y0 - 8 - alto;
+            if (popup_y < 4) popup_y = 4;
+        }
+    }
+    zwlr_layer_surface_v1_set_margin(popup.ls, popup_y, 0, 0, popup_x);
+    if (!popup.configurado || alto != popup.h) {
+        zwlr_layer_surface_v1_set_size(popup.ls, (uint32_t)aj.ancho, (uint32_t)alto);
+        wl_surface_commit(popup.wl); /* el configure que vuelve dispara refrescar() */
+    } else {
+        sup_pintar(&popup);
+    }
+}
+
+/* ---------- escaneo ---------- */
+
+static void escanear(void)
+{
+    ocultar();
+    wl_display_roundtrip(wl_dpy()); /* que el popup viejo ya no esté en pantalla al capturar */
+    int cx, cy;
+    if (hypr_cursor(&cx, &cy) || hypr_monitor_en(cx, cy, &mon)) {
+        fprintf(stderr, "Hyprland IPC no responde\n");
+        return;
+    }
+    if (asegurar_ocr()) return;
+    double t0 = ms();
+    if (capturar(mon.nombre, &captura)) {
+        fprintf(stderr, "grim falló\n");
+        return;
+    }
+    double t1 = ms();
+    nlineas = ocr_detectar(ocr, &captura, lineas, 64);
+    if (cfg.verbose)
+        fprintf(stderr, "captura %s %dx%d: %.0f ms, detección: %.0f ms, %d líneas\n", mon.nombre, captura.w, captura.h,
+                t1 - t0, ms() - t1, nlineas);
+    hit_linea = hit_car = -1;
+}
+
+/* ¿Qué carácter está bajo el punto (x, y) de la captura? Cada carácter "se estira" hasta el
+ * siguiente, así no hay huecos entre caracteres donde el popup parpadee. */
+static int buscar_car(int x, int y, int *li, int *ci)
+{
+    for (int i = 0; i < nlineas; i++) {
+        Linea *l = &lineas[i];
+        int v = l->vertical, margen = (v ? l->x1 - l->x0 : l->y1 - l->y0) / 6;
+        if (y < l->y0 - margen || y > l->y1 + margen || x < l->x0 - margen || x > l->x1 + margen) continue;
+        if (!l->reconocida) {
+            double t = ms();
+            ocr_reconocer(ocr, &captura, l);
+            if (cfg.verbose) fprintf(stderr, "reconocimiento línea %d: %.0f ms, %d caracteres\n", i, ms() - t, l->ncar);
+        }
+        int p = v ? y : x; /* posición sobre el eje de lectura */
+        for (int k = 0; k < l->ncar; k++) {
+            const Car *c = &l->car[k], *sig = k + 1 < l->ncar ? &l->car[k + 1] : NULL;
+            int ini = v ? c->y0 : c->x0, fin = sig ? (v ? sig->y0 : sig->x0) : (v ? c->y1 : c->x1);
+            if (p >= ini - (k ? 0 : margen) && p < fin + (sig ? 0 : margen)) {
+                *li = i;
+                *ci = k;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* (cx, cy): cursor en coordenadas lógicas globales, como las da Hyprland. */
+static void seguir_mouse(int cx, int cy)
+{
+    int x = (int)((cx - mon.x) * mon.escala), y = (int)((cy - mon.y) * mon.escala);
+    int li, ci;
+    int hay = buscar_car(x, y, &li, &ci);
+    if (cfg.verbose) { /* una línea por cambio, no 60 por segundo */
+        static int ult = -2;
+        int ahora = hay ? li * 1000 + ci : -1;
+        if (ahora != ult)
+            fprintf(stderr, "cursor %d,%d (captura %d,%d): %s\n", cx, cy, x, y, hay ? "sobre texto" : "fuera de las líneas");
+        ult = ahora;
+    }
+    if (!hay) {
+        if (hit_linea >= 0) ocultar();
+        hit_linea = hit_car = -1;
+        return;
+    }
+    if (li == hit_linea && ci == hit_car) return;
+    hit_linea = li;
+    hit_car = ci;
+    Linea *l = &lineas[li];
+    int k = 0;
+    for (int j = 0; j < l->ncar; j++) {
+        offs[j] = k;
+        k += utf8_enc(l->car[j].cp, texto_linea + k);
+    }
+    offs[l->ncar] = k;
+    texto_linea[k] = 0;
+    if (!es_japones(l->car[ci].cp)) {
+        nres = 0;
+        ocultar();
+        return;
+    }
+    double t = ms();
+    nres = buscar(&dic, dc, texto_linea + offs[ci], res, aj.max_resultados);
+    if (cfg.verbose) fprintf(stderr, "búsqueda \"%s\": %.2f ms, %d resultados\n", texto_linea + offs[ci], ms() - t, nres);
+    scroll = 0;
+    memset(anki_estado, 0, sizeof anki_estado);
+    anki_msg[0] = 0;
+    if (nres) mostrar(&l->car[ci]);
+    else ocultar();
+}
+
+/* Latino = no japonés y fuera de los signos CJK (「」、。・ etc. siguen siendo parte de la oración). */
+static int es_latino(uint32_t c) { return !es_japones(c) && !(c >= 0x3000 && c <= 0x303F) && !(c >= 0xFF00 && c <= 0xFFEF); }
+
+/*
+ * Límites (en bytes de texto_linea) de la oración alrededor de [ini, fin): se corta en la primera
+ * tira de 3+ caracteres latinos a cada lado, y se recortan los latinos sueltos de las puntas.
+ * "PC" o "Ｗｉｎｄｏｗｓ" dentro de una oración sobreviven; "omusubikoroi.Labo..." no.
+ */
+static void recortar_oracion(int ini, int fin, int *desde, int *hasta)
+{
+    const Linea *l = &lineas[hit_linea];
+    int a = 0, b = l->ncar, ci = 0, cf = l->ncar;
+    while (ci < l->ncar && offs[ci] < ini) ci++;
+    while (cf > 0 && offs[cf - 1] >= fin) cf--;
+    for (int k = ci - 1, run = 0; k >= 0; k--) { /* hacia atrás */
+        run = es_latino(l->car[k].cp) ? run + 1 : 0;
+        if (run >= 3) { a = k + run; break; }
+    }
+    for (int k = cf, run = 0; k < l->ncar; k++) { /* hacia adelante */
+        run = es_latino(l->car[k].cp) ? run + 1 : 0;
+        if (run >= 3) { b = k - run + 1; break; }
+    }
+    while (a < ci && es_latino(l->car[a].cp)) a++;
+    while (b > cf && es_latino(l->car[b - 1].cp)) b--;
+    *desde = offs[a];
+    *hasta = offs[b];
+}
+
+/* Al soltar Shift: el popup queda fijo y pregunta a Anki qué palabras ya tenés. */
+static void fijar(void)
+{
+    estado = FIJO;
+    encima = -1;
+    anki_msg[0] = 0;
+    if (anki_on)
+        for (int i = 0; i < nres && i < 64; i++) {
+            int r = anki_existe(dic_entrada(&dic, res[i].entrada).termino, anki_msg, sizeof anki_msg);
+            if (r < 0) { /* Anki cerrado o mal configurado: avisar una vez y no insistir con el resto */
+                fprintf(stderr, "Anki: %s\n", anki_msg);
+                break;
+            }
+            anki_estado[i] = r ? A_EXISTE : A_NUEVA;
+        }
+    mostrar(NULL);
+}
+
+/* ¿El cursor (global, lógico) se alejó del popup fijo? Margen generoso: se puede ir en diagonal
+ * desde la palabra hasta un botón sin que se cierre. */
+static int lejos_del_popup(int cx, int cy)
+{
+    int x0 = mon.x + popup_x, y0 = mon.y + popup_y, x1 = x0 + aj.ancho, y1 = y0 + popup.h, m = 48;
+    int dx = cx < x0 ? x0 - cx : cx > x1 ? cx - x1 : 0, dy = cy < y0 ? y0 - cy : cy > y1 ? cy - y1 : 0;
+    return dx > m || dy > m;
+}
+
+/* ---------- Anki ---------- */
+
+static void html_escapar(const char *s, size_t n, char *o, size_t cap)
+{
+    size_t k = 0;
+    for (size_t i = 0; i < n && s[i] && k + 7 < cap; i++) {
+        const char *r = s[i] == '<' ? "&lt;" : s[i] == '>' ? "&gt;" : s[i] == '&' ? "&amp;" : s[i] == '"' ? "&quot;" : NULL;
+        if (r) k += (size_t)snprintf(o + k, cap - k, "%s", r);
+        else o[k++] = s[i];
+    }
+    o[k] = 0;
+}
+
+static void agregar_a_anki(int i)
+{
+    Entrada en = dic_entrada(&dic, res[i].entrada);
+    /* Significado: una <li> por acepción, sin el número (la lista ya numera). */
+    char sig[8192] = "<ol>", esc[2048];
+    size_t k = strlen(sig);
+    for (const char *p = en.glosa; *p;) {
+        const char *q = strchr(p, '\n');
+        size_t l = q ? (size_t)(q - p) : strlen(p);
+        if (strncmp(p, "   ", 3)) {
+            const char *t = p;
+            int n;
+            uint32_t c0 = utf8_dec(t, &n);
+            if (((c0 >= 0x2460 && c0 <= 0x2473) || c0 == 0xB7) && (size_t)(n + 1) <= l && t[n] == ' ')
+                t += n + 1; /* ① ... ⑳, · */
+            html_escapar(t, l - (size_t)(t - p), esc, sizeof esc);
+            if (k + sizeof "</ol>" < sizeof sig) {
+                size_t disp = sizeof sig - k - sizeof "</ol>" + 1;
+                int w = snprintf(sig + k, disp, "<li>%s</li>", esc);
+                if (w > 0) k += (size_t)w < disp ? (size_t)w : disp - 1;
+            }
+        }
+        p += l + (q ? 1 : 0);
+    }
+    snprintf(sig + k, sizeof sig - k, "</ol>");
+    /* Oración: la línea con la parte encontrada en negrita, sin la basura latina de los costados
+     * (subtítulos en romaji/traducción que el OCR pega al japonés). */
+    char antes[1024], medio[512], despues[1024], oracion[3000];
+    int ini = offs[hit_car], fin = ini + res[i].largo, desde, hasta;
+    recortar_oracion(ini, fin, &desde, &hasta);
+    html_escapar(texto_linea + desde, (size_t)(ini - desde), antes, sizeof antes);
+    html_escapar(texto_linea + ini, (size_t)(fin - ini), medio, sizeof medio);
+    html_escapar(texto_linea + fin, (size_t)(hasta - fin), despues, sizeof despues);
+    snprintf(oracion, sizeof oracion, "%s<b>%s</b>%s", antes, medio, despues);
+    /* Imagen del párrafo: recorte de la línea con algo de aire. */
+    Linea *l = &lineas[hit_linea];
+    int m = (l->vertical ? l->x1 - l->x0 : l->y1 - l->y0) / 2, x0 = l->x0 - m < 0 ? 0 : l->x0 - m, y0 = l->y0 - m < 0 ? 0 : l->y0 - m;
+    int x1 = l->x1 + m > captura.w ? captura.w : l->x1 + m, y1 = l->y1 + m > captura.h ? captura.h : l->y1 + m;
+    Imagen par = {0};
+    if (captura.rgb && x1 > x0 && y1 > y0) {
+        par.w = x1 - x0;
+        par.h = y1 - y0;
+        par.rgb = malloc((size_t)par.w * (size_t)par.h * 3);
+        if (par.rgb)
+            for (int y = y0; y < y1; y++)
+                memcpy(par.rgb + (size_t)(y - y0) * (size_t)par.w * 3,
+                       captura.rgb + ((size_t)y * (size_t)captura.w + (size_t)x0) * 3, (size_t)par.w * 3);
+    }
+    NotaAnki nota = {en.termino, en.lectura, sig, oracion, captura.rgb ? &captura : NULL, par.rgb ? &par : NULL};
+    char err[512] = "";
+    long long id = anki_agregar(&nota, err, sizeof err);
+    free(par.rgb);
+    if (id > 0) {
+        anki_estado[i] = A_AGREGADA;
+        anki_msg[0] = 0;
+        fprintf(stderr, "Anki: agregada %s (nota %lld)\n", en.termino, id);
+    } else {
+        anki_estado[i] = A_ERROR;
+        snprintf(anki_msg, sizeof anki_msg, "%s", err[0] ? err : "falló sin motivo (avisame)");
+        fprintf(stderr, "Anki: %s\n", anki_msg);
+    }
+}
+
+/* ---------- puntero (solo llega cuando el popup está fijo) ---------- */
+
+static double ptr_x, ptr_y;
+static double acum_rueda;
+
+static int boton_en(Sup *s, double x, double y)
+{
+    float bx = (float)(x * s->escala), by = (float)(y * s->escala);
+    for (int i = 0; i < nbotones; i++) {
+        const Boton *b = &botones[i];
+        if (bx >= b->x && bx <= b->x + b->w && by >= b->y && by <= b->y + b->h) return i;
+    }
+    return -1;
+}
+
+static void actualizar_encima(Sup *s)
+{
+    int e = boton_en(s, ptr_x, ptr_y);
+    wl_cursor(e >= 0 ? 1 : 0); /* mano sobre los botones */
+    if (e != encima) {
+        encima = e;
+        sup_pintar(s);
+    }
+}
+
+static void p_enter(Sup *s, double x, double y)
+{
+    ptr_x = x;
+    ptr_y = y;
+    popup_dentro = 1;
+    actualizar_encima(s);
+}
+/* Salir del popup no lo cierra de golpe: lo cierra el timer si el mouse se aleja (ver main). */
+static void p_leave(Sup *s)
+{
+    popup_dentro = 0;
+    if (encima >= 0) {
+        encima = -1;
+        sup_pintar(s);
+    }
+}
+static void p_motion(Sup *s, double x, double y)
+{
+    ptr_x = x;
+    ptr_y = y;
+    actualizar_encima(s);
+}
+static void p_button(Sup *s, uint32_t b, int apretado)
+{
+    if (!apretado || b != BTN_LEFT) return;
+    int i = boton_en(s, ptr_x, ptr_y);
+    if (i < 0) return;
+    int ent = botones[i].entrada, e = anki_estado[ent];
+    if (e == A_ENVIANDO) return;
+    if (e == A_EXISTE || e == A_AGREGADA) {
+        if (anki_ver(dic_entrada(&dic, res[ent].entrada).termino, anki_msg, sizeof anki_msg) == 0) anki_msg[0] = 0;
+    } else {
+        anki_estado[ent] = A_ENVIANDO; /* que se vea que algo pasa: subir la imagen tarda */
+        mostrar(NULL);
+        wl_display_flush(wl_dpy());
+        agregar_a_anki(ent);
+    }
+    mostrar(NULL);
+    actualizar_encima(s);
+}
+static void p_axis(Sup *s, double v)
+{
+    acum_rueda += v;
+    if (acum_rueda > -10 && acum_rueda < 10) return; /* rueda: 10-15 por clic; touchpad: de a poco */
+    int ant = scroll;
+    scroll += acum_rueda > 0 ? 1 : -1;
+    acum_rueda = 0;
+    if (scroll > nres - 1) scroll = nres - 1;
+    if (scroll < 0) scroll = 0;
+    if (scroll != ant) {
+        encima = -1;
+        mostrar(NULL);
+        actualizar_encima(s);
+    }
+}
+static const WlPuntero puntero = {p_enter, p_leave, p_motion, p_button, p_axis, NULL};
+
+/* ---------- bandeja ---------- */
+
+static int pausado;
+static volatile sig_atomic_t salir;
+
+static void abrir_config(void)
+{
+    /* Doble fork: el nieto queda huérfano y lo adopta init, así no hay zombis ni SIGCHLD que
+     * molesten al waitpid de grim. */
+    pid_t p = fork();
+    if (p == 0) {
+        if (fork() == 0) {
+            execl("/proc/self/exe", "yomiocr", "-c", (char *)NULL);
+            _exit(127);
+        }
+        _exit(0);
+    }
+    if (p > 0) waitpid(p, NULL, 0);
+}
+
+static void accion_tray(int que)
+{
+    if (que == TRAY_CONFIG) abrir_config();
+    else if (que == TRAY_SALIR) salir = 1;
+    else if (que == TRAY_PAUSA) {
+        pausado = !pausado;
+        if (pausado) {
+            ocultar();
+            estado = INACTIVO;
+            timer(0);
+        }
+        tray_pausado(pausado);
+        fprintf(stderr, "%s\n", pausado ? "en pausa" : "activo");
+    }
+}
+
+static void senal(int s) { (void)s; salir = 1; }
+
+/* ---------- archivos ---------- */
+
+/* Busca datos en ~/.local/share/yomiocr, al lado del ejecutable (data/) y en /usr/share/yomiocr. */
+static int ruta_datos(const char *nombre, char *o, size_t cap)
+{
+    char exe[PATH_MAX];
+    ssize_t l = readlink("/proc/self/exe", exe, sizeof exe - 1);
+    exe[l > 0 ? l : 0] = 0;
+    const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
+    char c[3][PATH_MAX];
+    if (xdg && xdg[0]) snprintf(c[0], sizeof c[0], "%s/yomiocr/%s", xdg, nombre);
+    else snprintf(c[0], sizeof c[0], "%s/.local/share/yomiocr/%s", home ? home : ".", nombre);
+    snprintf(c[1], sizeof c[1], "%s/data/%s", dirname(exe), nombre);
+    snprintf(c[2], sizeof c[2], "/usr/share/yomiocr/%s", nombre);
+    for (int i = 0; i < 3; i++)
+        if (!access(c[i], R_OK) && strlen(c[i]) < cap) {
+            memcpy(o, c[i], strlen(c[i]) + 1);
+            return 0;
+        }
+    fprintf(stderr, "no encuentro %s (buscado en %s, %s y %s)\n", nombre, c[0], c[1], c[2]);
+    return -1;
+}
+
+/* Los modelos: los de meikipop (caché de huggingface) o los bajados con «make modelos». */
+static int modelo(const char *repo, const char *archivo, char *o, size_t cap)
+{
+    const char *home = getenv("HOME");
+    char p[PATH_MAX];
+    snprintf(p, sizeof p, "%s/.cache/huggingface/hub/models--rtr46--%s/snapshots/*/%s", home ? home : ".", repo,
+             archivo);
+    glob_t g;
+    int ok = glob(p, 0, NULL, &g) == 0 && g.gl_pathc > 0;
+    if (ok) snprintf(o, cap, "%s", g.gl_pathv[0]);
+    globfree(&g);
+    if (ok) return 0;
+    char rel[256];
+    snprintf(rel, sizeof rel, "modelos/%s", archivo);
+    return ruta_datos(rel, o, cap);
+}
+
+/* Una sola instancia: dos registrarían el mismo atajo y Hyprland cerraría la segunda. */
+static int una_instancia(const char *nombre)
+{
+    char r[PATH_MAX];
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    snprintf(r, sizeof r, "%s/%s.lock", rt && rt[0] ? rt : "/tmp", nombre);
+    int fd = open(r, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        close(fd);
+        return -1;
+    }
+    return 0; /* el fd queda abierto: el lock dura mientras viva el proceso */
+}
+
+/* ---------- main ---------- */
+
+int main(int argc, char **argv)
+{
+    char ruta_dic[PATH_MAX], ruta_reglas[PATH_MAX];
+    const char *pd = NULL, *prueba_arg = NULL;
+    int o, config = 0;
+    while ((o = getopt(argc, argv, "d:f:vt:ch")) != -1) {
+        if (o == 'c') config = 1;
+        else if (o == 'd') pd = optarg;
+        else if (o == 't') prueba_arg = optarg;
+        else if (o == 'f') cfg.fuente = optarg;
+        else if (o == 'v') cfg.verbose = 1;
+        else {
+            fprintf(stderr, "uso: %s [-c] [-v] [-d dic.ydx] [-f fuente] [-t captura.ppm:x,y]\n"
+                            "  (sin opciones) queda en la bandeja; mantené Shift sobre texto japonés\n"
+                            "  -c  ventana de configuración\n"
+                            "  -v  tiempos de cada paso\n"
+                            "  -t  prueba sin Hyprland: la imagen hace de captura y (x,y) de mouse\n", argv[0]);
+            return o == 'h' ? 0 : 2;
+        }
+    }
+    if (config) {
+        if (una_instancia("yomiocr-config")) return 0; /* ya está abierta */
+        return ajustes_ventana(cfg.fuente);
+    }
+    if (!prueba_arg && una_instancia("yomiocr")) {
+        fprintf(stderr, "ya hay un yomiocr corriendo\n");
+        return 1;
+    }
+    ajustes_cargar();
+    if (!pd) {
+        if (ruta_datos("jitendex.ydx", ruta_dic, sizeof ruta_dic)) return 1;
+        pd = ruta_dic;
+    }
+    if (ruta_datos("deconjugator.json", ruta_reglas, sizeof ruta_reglas) ||
+        modelo("meiki.text.detect.v0", "meiki.text.detect.v0.1.960x544.onnx", ruta_det, sizeof ruta_det) ||
+        modelo("meiki.txt.recognition.v0", "meiki.text.rec.v0.960x32.onnx", ruta_rec, sizeof ruta_rec))
+        return 1;
+    if (modelo("meiki.txt.recognition.v0", "meiki.text.rec.v0.vertical.32x480.onnx", ruta_vrec, sizeof ruta_vrec)) {
+        ruta_vrec[0] = 0; /* no es obligatorio: sin él, solo texto horizontal */
+        fprintf(stderr, "(texto vertical deshabilitado: corré make modelos para bajar el modelo)\n");
+    }
+    if (dic_abrir(&dic, pd) || !(dc = deconj_cargar(ruta_reglas)) || !(fuente = fuente_abrir(cfg.fuente)) ||
+        wl_iniciar(&puntero))
+        return 1;
+    anki_on = aj.anki;
+
+    struct sigaction sa = {.sa_handler = senal};
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    signal(SIGPIPE, SIG_IGN); /* AnkiConnect puede cortar a mitad de un envío: que write() falle, no morir */
+
+    enum { F_WL, F_TIMER, F_DESCARGA, F_TRAY, F_TECLAS };
+    struct pollfd fds[F_TECLAS + 16];
+    int fdt[16], nteclados = 0;
+    if (prueba_arg) { /* imagen como captura + mouse fijo: todo el camino salvo grim/IPC/evdev */
+        char ruta[PATH_MAX];
+        int px, py;
+        const char *dos = strrchr(prueba_arg, ':');
+        if (!dos || sscanf(dos + 1, "%d,%d", &px, &py) != 2) return 2;
+        snprintf(ruta, sizeof ruta, "%.*s", (int)(dos - prueba_arg), prueba_arg);
+        if (imagen_leer_ppm(ruta, &captura)) return 1;
+        mon = (Monitor){"", 0, 0, captura.w, captura.h, 1.0};
+        prueba = 1;
+        estado = ESCANEANDO;
+        if (asegurar_ocr()) return 1;
+        double t = ms();
+        nlineas = ocr_detectar(ocr, &captura, lineas, 64);
+        fprintf(stderr, "prueba: detección %.0f ms, %d líneas\n", ms() - t, nlineas);
+        seguir_mouse(px, py);
+        wl_display_roundtrip(wl_dpy());
+        if (popup_vivo) fijar();
+    } else {
+        /* Atajo propio: en keybinds.lua,
+         *   hl.bind("Shift_L", hl.dsp.global("yomiocr:buscar"), { non_consuming = true, ignore_mods = true })
+         * evdev queda de respaldo, si algún teclado se puede leer. */
+        int hay_atajo = wl_atajo("yomiocr", "buscar", "yomiocr: mantener para buscar", atajo) == 0;
+        nteclados = tecla_abrir(fdt, 16);
+        if (!hay_atajo && !nteclados) {
+            fprintf(stderr, "no tengo cómo leer Shift: ni atajo global de Hyprland ni evdev\n");
+            return 1;
+        }
+        if (cfg.verbose) fprintf(stderr, "Shift por: %s%s\n", hay_atajo ? "atajo global " : "", nteclados ? "evdev" : "");
+    }
+    int hay_tray = !prueba && tray_iniciar(fuente, accion_tray) == 0;
+    fprintf(stderr, "listo: mantené Shift sobre texto japonés%s%s\n", anki_on ? " (Anki habilitado)" : "",
+            prueba || hay_tray ? "" : " (sin bandeja)");
+
+    timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    descarga_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    if (timer_fd < 0 || descarga_fd < 0) {
+        perror("timerfd_create");
+        return 1;
+    }
+    fds[F_WL] = (struct pollfd){wl_display_get_fd(wl_dpy()), POLLIN, 0};
+    fds[F_TIMER] = (struct pollfd){timer_fd, POLLIN, 0};
+    fds[F_DESCARGA] = (struct pollfd){descarga_fd, POLLIN, 0};
+    fds[F_TRAY] = (struct pollfd){tray_fd(), 0, 0}; /* fd < 0: poll lo ignora */
+    for (int i = 0; i < nteclados; i++) fds[F_TECLAS + i] = (struct pollfd){fdt[i], POLLIN, 0};
+
+    struct wl_display *d = wl_dpy();
+    int antes = 0, codigo = 0;
+    while (!salir) {
+        while (wl_display_prepare_read(d) != 0) wl_display_dispatch_pending(d);
+        wl_display_flush(d);
+        fds[F_TRAY].events = tray_eventos();
+        if (poll(fds, (nfds_t)(F_TECLAS + nteclados), -1) < 0) {
+            wl_display_cancel_read(d);
+            if (errno == EINTR) continue; /* Ctrl+C: el bucle mira `salir` */
+            break;
+        }
+        if (fds[F_WL].revents & POLLIN) {
+            if (wl_display_read_events(d) < 0) {
+                codigo = 1;
+                break;
+            }
+        } else {
+            wl_display_cancel_read(d);
+        }
+        if (wl_display_dispatch_pending(d) < 0 || (fds[F_WL].revents & (POLLERR | POLLHUP))) {
+            codigo = 1;
+            break;
+        }
+        if (fds[F_TRAY].revents) tray_procesar();
+
+        for (int i = 0; i < nteclados; i++) {
+            struct pollfd *f = &fds[F_TECLAS + i];
+            if (f->revents & POLLIN) tecla_leer(f->fd);
+            if (f->revents & (POLLERR | POLLHUP | POLLNVAL)) { /* teclado desenchufado */
+                close(f->fd);
+                f->fd = -1;
+            }
+        }
+        if (fds[F_DESCARGA].revents & POLLIN) {
+            uint64_t n;
+            if (read(descarga_fd, &n, sizeof n) > 0) descargar_ocr();
+        }
+        int ahora = !pausado && (tecla_shift() || shift_atajo);
+        if (ahora && !antes) { /* Shift apretado: nueva captura */
+            if (ajustes_cargar() && popup_vivo) ocultar(); /* cambió la config (yomiocr -c) */
+            anki_on = aj.anki;
+            estado = ESCANEANDO;
+            escanear();
+            programar_descarga();
+            timer(1);
+        } else if (!ahora && antes && estado == ESCANEANDO) { /* soltado: fijar o terminar */
+            if (popup_vivo) fijar();
+            else {
+                ocultar();
+                estado = INACTIVO;
+                timer(0);
+            }
+        }
+        antes = ahora;
+
+        if (fds[F_TIMER].revents & POLLIN) {
+            uint64_t n;
+            if (read(timer_fd, &n, sizeof n) < 0 || prueba) continue;
+            int cx, cy;
+            if (estado == ESCANEANDO && !hypr_cursor(&cx, &cy)) seguir_mouse(cx, cy);
+            else if (estado == FIJO && !popup_dentro && !hypr_cursor(&cx, &cy) && lejos_del_popup(cx, cy)) {
+                ocultar();
+                estado = INACTIVO;
+                timer(0);
+            }
+        }
+    }
+    ocultar();
+    tray_cerrar();
+    ocr_cerrar(ocr);
+    imagen_liberar(&captura);
+    if (codigo) wl_explicar_error();
+    return codigo;
+}

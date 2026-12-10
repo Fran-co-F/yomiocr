@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=yomiocr
+GenericName=Diccionario japonés por OCR
+Comment=Diccionario japonés sobre la pantalla: mantené Shift sobre el texto
+Exec=yomiocr
+Icon=yomiocr
+Terminal=false
+Categories=Education;Languages;Utility;
+Actions=config;
+
+[Desktop Action config]
+Name=Configuración
+Exec=yomiocr -c

@@ -1,0 +1,8 @@
+# compilados
+/build/
+/yomiocr
+/yomipop
+# generados / bajados
+/data/jitendex.ydx
+/third_party/onnxruntime/lib/
+/modelos/

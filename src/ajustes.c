@@ -1,0 +1,580 @@
+#define _GNU_SOURCE
+#include "ajustes.h"
+
+#include <linux/input-event-codes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <xkbcommon/xkbcommon-keysyms.h>
+
+#include "anki.h"
+#include "texto.h"
+#include "wl.h"
+
+Ajustes aj = {
+    .px_titulo = 22, .px_glosa = 15, .ancho = 460, .alto_max = 560, .max_resultados = 10, .descargar_min = 5,
+    .anki = 0, .anki_url = "http://127.0.0.1:8765", .mazo = "Default", .modelo = "Basic",
+    .c_palabra = "Front", .c_significado = "Back", .modo_imagen = "paragraph", .etiquetas = "yomiocr",
+    .duplicados = 0, .alcance_mazo = 1,
+};
+
+/* ---------- la tabla: archivo, ventana y límites salen de acá ---------- */
+
+enum { NUM, SINO, OPCION, LISTA, TEXTO };
+enum { L_MAZOS, L_MODELOS, L_CAMPOS }; /* listas que se le piden a Anki */
+
+typedef struct {
+    const char *clave, *etiqueta, *unidad;
+    int tipo, pestana;
+    int *v, min, max, paso;           /* NUM, SINO */
+    char *s;                          /* OPCION, LISTA, TEXTO */
+    size_t cap;
+    const char *const *valores;       /* OPCION: lo que se guarda... */
+    const char *const *nombres;       /* ...y lo que se muestra */
+    int lista;                        /* LISTA: de dónde salen las opciones */
+    int vacio_ok;                     /* LISTA: se puede dejar sin campo */
+} Fila;
+
+static const char *const modos[] = {"paragraph", "fullscreen", "both", NULL};
+static const char *const modos_n[] = {"la línea", "la pantalla", "las dos", NULL};
+static const char *const alcances[] = {"1", "0", NULL};
+static const char *const alcances_n[] = {"en el mazo", "en toda la colección", NULL};
+
+#define S(campo) .s = aj.campo, .cap = sizeof aj.campo
+static const Fila filas[] = {
+    {"tam_titulo", "Letra del término", "px", NUM, 0, &aj.px_titulo, 14, 40, 1},
+    {"tam_texto", "Letra de las definiciones", "px", NUM, 0, &aj.px_glosa, 10, 30, 1},
+    {"ancho", "Ancho del popup", "px", NUM, 0, &aj.ancho, 300, 900, 20},
+    {"alto_max", "Alto máximo del popup", "px", NUM, 0, &aj.alto_max, 200, 1200, 40},
+    {"resultados", "Entradas como máximo", "", NUM, 0, &aj.max_resultados, 1, 20, 1},
+    {"descargar_min", "Descargar el OCR sin uso tras", "min", NUM, 0, &aj.descargar_min, 0, 60, 1},
+
+    {"anki", "Botones de Anki", "", SINO, 1, &aj.anki},
+    {"anki_url", "AnkiConnect", "", TEXTO, 1, S(anki_url)},
+    {"anki_mazo", "Mazo", "", LISTA, 1, S(mazo), .lista = L_MAZOS},
+    {"anki_tipo", "Tipo de nota", "", LISTA, 1, S(modelo), .lista = L_MODELOS},
+    {"campo_palabra", "Campo: palabra", "", LISTA, 1, S(c_palabra), .lista = L_CAMPOS},
+    {"campo_lectura", "Campo: lectura", "", LISTA, 1, S(c_lectura), .lista = L_CAMPOS, .vacio_ok = 1},
+    {"campo_significado", "Campo: significado", "", LISTA, 1, S(c_significado), .lista = L_CAMPOS, .vacio_ok = 1},
+    {"campo_oracion", "Campo: oración", "", LISTA, 1, S(c_oracion), .lista = L_CAMPOS, .vacio_ok = 1},
+    {"campo_imagen", "Campo: imagen", "", LISTA, 1, S(c_imagen), .lista = L_CAMPOS, .vacio_ok = 1},
+    {"imagen", "Imagen de", "", OPCION, 1, S(modo_imagen), .valores = modos, .nombres = modos_n},
+    {"etiquetas", "Etiquetas", "", TEXTO, 1, S(etiquetas)},
+    {"duplicados", "Permitir repetidas", "", SINO, 1, &aj.duplicados},
+    {"repetidas_en", "Buscar repetidas", "", OPCION, 1, .v = &aj.alcance_mazo, .valores = alcances,
+     .nombres = alcances_n},
+};
+#undef S
+#define NFILAS (int)(sizeof filas / sizeof filas[0])
+
+const char *ajustes_ruta(void)
+{
+    static char r[512];
+    if (!r[0]) {
+        const char *x = getenv("XDG_CONFIG_HOME");
+        const char *h = getenv("HOME");
+        if (x && x[0]) snprintf(r, sizeof r, "%s/yomiocr/config.ini", x);
+        else snprintf(r, sizeof r, "%s/.config/yomiocr/config.ini", h ? h : ".");
+    }
+    return r;
+}
+
+static void recortar(char *s)
+{
+    char *p = s;
+    while (*p == ' ' || *p == '\t') p++;
+    memmove(s, p, strlen(p) + 1);
+    size_t n = strlen(s);
+    while (n && strchr(" \t\r\n", s[n - 1])) s[--n] = 0;
+}
+
+static int limitar(const Fila *f, int v) { return v < f->min ? f->min : v > f->max ? f->max : v; }
+
+/* Asigna el valor de texto `v` a la fila (validando). */
+static void poner(const Fila *f, const char *v)
+{
+    if (f->tipo == NUM) *f->v = limitar(f, atoi(v));
+    else if (f->tipo == SINO) *f->v = !strcasecmp(v, "true") || !strcmp(v, "1") || !strcasecmp(v, "sí");
+    else if (f->tipo == OPCION && f->v) *f->v = atoi(v) != 0;
+    else if (f->tipo == OPCION) {
+        for (int i = 0; f->valores[i]; i++)
+            if (!strcmp(v, f->valores[i])) snprintf(f->s, f->cap, "%s", v);
+    } else snprintf(f->s, f->cap, "%s", v);
+}
+
+/* La primera vez: la sección [Anki] de meikipop, con sus mismos nombres de clave. */
+static void importar_meikipop(void)
+{
+    static const char *const mapa[][2] = {
+        {"anki_enabled", "anki"},          {"anki_url", "anki_url"},
+        {"anki_deck", "anki_mazo"},        {"anki_model", "anki_tipo"},
+        {"anki_field_expression", "campo_palabra"}, {"anki_field_reading", "campo_lectura"},
+        {"anki_field_meaning", "campo_significado"}, {"anki_field_sentence", "campo_oracion"},
+        {"anki_field_picture", "campo_imagen"}, {"anki_picture_mode", "imagen"},
+        {"anki_tags", "etiquetas"},        {"anki_allow_duplicates", "duplicados"},
+    };
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) return;
+    char ruta[512], linea[512];
+    snprintf(ruta, sizeof ruta, "%s/.config/meikipop/config.ini", home);
+    FILE *f = fopen(ruta, "r");
+    if (!f) return;
+    int en_anki = 0;
+    while (fgets(linea, sizeof linea, f)) {
+        recortar(linea);
+        if (linea[0] == '[') {
+            en_anki = !strncasecmp(linea, "[Anki]", 6);
+            continue;
+        }
+        char *eq = strchr(linea, '=');
+        if (!en_anki || !eq) continue;
+        *eq = 0;
+        char *k = linea, *v = eq + 1;
+        recortar(k);
+        recortar(v);
+        if (!strcmp(k, "anki_duplicate_scope")) aj.alcance_mazo = !strcmp(v, "deck");
+        for (size_t m = 0; m < sizeof mapa / sizeof mapa[0]; m++)
+            if (!strcmp(k, mapa[m][0]))
+                for (int i = 0; i < NFILAS; i++)
+                    if (!strcmp(filas[i].clave, mapa[m][1])) poner(&filas[i], v);
+    }
+    fclose(f);
+    fprintf(stderr, "ajustes: importé la config de Anki de %s\n", ruta);
+}
+
+int ajustes_cargar(void)
+{
+    static struct timespec visto;
+    struct stat st;
+    if (stat(ajustes_ruta(), &st)) { /* no existe: primera vez */
+        importar_meikipop();
+        ajustes_guardar();
+        if (stat(ajustes_ruta(), &st)) return 0;
+        visto = st.st_mtim;
+        return 1;
+    }
+    if (st.st_mtim.tv_sec == visto.tv_sec && st.st_mtim.tv_nsec == visto.tv_nsec) return 0;
+    visto = st.st_mtim;
+    FILE *f = fopen(ajustes_ruta(), "r");
+    if (!f) return 0;
+    char linea[512];
+    while (fgets(linea, sizeof linea, f)) {
+        char *eq = strchr(linea, '=');
+        if (linea[0] == '#' || !eq) continue;
+        *eq = 0;
+        char *k = linea, *v = eq + 1;
+        recortar(k);
+        recortar(v);
+        for (int i = 0; i < NFILAS; i++)
+            if (!strcmp(k, filas[i].clave)) poner(&filas[i], v);
+    }
+    fclose(f);
+    return 1;
+}
+
+int ajustes_guardar(void)
+{
+    char dir[512], tmp[600];
+    snprintf(dir, sizeof dir, "%s", ajustes_ruta());
+    *strrchr(dir, '/') = 0;
+    for (char *p = dir + 1; *p; p++) /* mkdir -p */
+        if (*p == '/') {
+            *p = 0;
+            mkdir(dir, 0755);
+            *p = '/';
+        }
+    mkdir(dir, 0755);
+    /* Se escribe a un temporal y se renombra: quien lo lea nunca ve un archivo a medias. */
+    snprintf(tmp, sizeof tmp, "%s.tmp", ajustes_ruta());
+    FILE *f = fopen(tmp, "w");
+    if (!f) return -1;
+    fprintf(f, "# yomiocr: se edita con «yomiocr -c» (o a mano; se relee al apretar Shift)\n");
+    for (int i = 0; i < NFILAS; i++) {
+        const Fila *fl = &filas[i];
+        if (i == 0) fprintf(f, "\n[popup]\n");
+        if (i && fl->pestana != filas[i - 1].pestana) fprintf(f, "\n[anki]\n");
+        if (fl->tipo == NUM || fl->tipo == SINO || (fl->tipo == OPCION && fl->v)) fprintf(f, "%s = %d\n", fl->clave, *fl->v);
+        else fprintf(f, "%s = %s\n", fl->clave, fl->s);
+    }
+    if (fclose(f)) return -1;
+    return rename(tmp, ajustes_ruta());
+}
+
+/* ---------- la ventana ---------- */
+
+#define W 600
+#define FILA_ALTO 34
+#define Y_FILAS 100
+#define NFILAS_PESTANA 13
+#define ALTO (Y_FILAS + NFILAS_PESTANA * FILA_ALTO + 96)
+#define X_CTRL (W - 20 - 260) /* donde empiezan los controles */
+#define W_CTRL 260
+
+#define C_FONDO 0x1c1c25ffu
+#define C_TXT 0xe3e3e8ffu
+#define C_TENUE 0x9a9aa8ffu
+#define C_BOTON 0x2f3550ffu
+#define C_ENCIMA 0x434b72ffu
+#define C_SI 0x2c4a33ffu
+#define C_CAMPO 0x14141bffu
+#define C_CAMPO_ACTIVO 0x8a8ab8ffu
+#define C_OK 0x8fd19effu
+#define C_MAL 0xe58a8affu
+#define C_LINEA 0x2c2c3affu
+
+enum { B_MENOS, B_MAS, B_SINO, B_ANT, B_SIG, B_TEXTO, B_PESTANA, B_PROBAR };
+typedef struct { float x, y, w, h; int tipo, fila; } Btn;
+
+static Sup ven;
+static Fuente *fuente;
+static Glifos gl;
+static Btn btn[4 * NFILAS + 8];
+static int nbtn, encima = -1, pestana, editando = -1;
+static double px_, py_;
+static char estado_anki[600];
+static int anki_bien = -1;
+
+/* Opciones que trae Anki (mazos, tipos de nota, campos del tipo elegido). */
+#define MAX_OPC 128
+static char opciones[3][MAX_OPC][128];
+static int nopciones[3], listas_cargadas;
+
+static float ancho_texto(const char *s, int px)
+{
+    float a;
+    Glifos tmp = {0};
+    componer(fuente, &tmp, s, (int)strlen(s), (int)(px * ven.escala + 0.5), 0, 0, 0, 0, 0, &a);
+    free(tmp.g);
+    return a / (float)ven.escala;
+}
+
+static void texto(const char *s, int px, uint32_t color, float x, float y, float max)
+{
+    float E = (float)ven.escala;
+    componer(fuente, &gl, s, (int)strlen(s), (int)(px * E + 0.5f), color, x * E, y * E, max * E, 0, NULL);
+}
+
+/* Texto recortado con "…" para que entre en `max` (los nombres de mazos pueden ser largos). */
+static void texto_caja(const char *s, int px, uint32_t color, float x, float y, float max, int centrado)
+{
+    char t[260];
+    snprintf(t, 250, "%s", s);
+    if (ancho_texto(t, px) > max) {
+        size_t n = strlen(t);
+        while (n) {
+            do n--; while (n && (t[n] & 0xC0) == 0x80); /* retroceder un carácter UTF-8 entero */
+            memcpy(t + n, "…", sizeof "…");          /* 3 bytes + el 0 final */
+            if (ancho_texto(t, px) <= max) break;
+        }
+    }
+    float a = ancho_texto(t, px);
+    texto(t, px, color, centrado ? x + (max - a) / 2 : x, y, 0);
+}
+
+static void boton(float x, float y, float w, float h, int tipo, int fila, const char *etq)
+{
+    btn[nbtn++] = (Btn){x, y, w, h, tipo, fila};
+    texto_caja(etq, 15, C_TXT, x + 6, y + (h - 15 * 1.45f) / 2, w - 12, 1);
+}
+
+static const char *mostrado(const Fila *f, char *buf, size_t cap)
+{
+    if (f->tipo == NUM) {
+        if (f->v == &aj.descargar_min && !*f->v) return "nunca";
+        snprintf(buf, cap, "%d %s", *f->v, f->unidad);
+        return buf;
+    }
+    if (f->tipo == OPCION) {
+        for (int i = 0; f->valores[i]; i++)
+            if (f->v ? atoi(f->valores[i]) == *f->v : !strcmp(f->s, f->valores[i])) return f->nombres[i];
+        return "?";
+    }
+    return f->s[0] ? f->s : "(ninguno)";
+}
+
+static void componer_ventana(void)
+{
+    gl.n = 0;
+    nbtn = 0;
+    texto("yomiocr · configuración", 20, C_TXT, 20, 14, 0);
+    boton(20, 52, 120, 30, B_PESTANA, 0, "Popup");
+    boton(146, 52, 120, 30, B_PESTANA, 1, "Anki");
+    int k = 0;
+    for (int i = 0; i < NFILAS; i++) {
+        const Fila *f = &filas[i];
+        if (f->pestana != pestana) continue;
+        float y = Y_FILAS + (float)k++ * FILA_ALTO, by = y + 3, bh = FILA_ALTO - 6;
+        texto(f->etiqueta, 15, C_TXT, 20, y + 6, 0);
+        char buf[128];
+        switch (f->tipo) {
+        case SINO:
+            boton(X_CTRL, by, W_CTRL, bh, B_SINO, i, *f->v ? "sí" : "no");
+            break;
+        case NUM:
+        case OPCION:
+        case LISTA: {
+            int menos = f->tipo == NUM ? B_MENOS : B_ANT, mas = f->tipo == NUM ? B_MAS : B_SIG;
+            boton(X_CTRL, by, 32, bh, menos, i, f->tipo == NUM ? "−" : "◀");
+            texto_caja(mostrado(f, buf, sizeof buf), 15, f->tipo == LISTA && !f->s[0] ? C_TENUE : C_TXT, X_CTRL + 38,
+                       y + 6, W_CTRL - 76, 1);
+            boton(X_CTRL + W_CTRL - 32, by, 32, bh, mas, i, f->tipo == NUM ? "＋" : "▶");
+            break;
+        }
+        case TEXTO: {
+            btn[nbtn++] = (Btn){X_CTRL, by, W_CTRL, bh, B_TEXTO, i};
+            char t[256];
+            snprintf(t, sizeof t, "%s%s", f->s, editando == i ? "▏" : "");
+            texto_caja(t, 15, C_TXT, X_CTRL + 8, y + 6, W_CTRL - 16, 0);
+            break;
+        }
+        }
+    }
+    float y = Y_FILAS + NFILAS_PESTANA * FILA_ALTO + 8;
+    if (pestana == 1) {
+        boton(20, y, 200, 30, B_PROBAR, -1, listas_cargadas ? "Probar Anki" : "Conectar con Anki");
+        const char *m = estado_anki[0] ? estado_anki
+                                       : "Abrí Anki y tocá «Conectar» para elegir mazo, tipo de nota y campos de listas.";
+        texto(m, 13, anki_bien < 0 ? C_TENUE : anki_bien ? C_OK : C_MAL, 232, y + 2, W - 252);
+    }
+    char pie[600];
+    snprintf(pie, sizeof pie, "Se guarda solo en %s", ajustes_ruta());
+    texto(pie, 12, C_TENUE, 20, ALTO - 30, W - 40);
+}
+
+static void pintar(Sup *s)
+{
+    float E = (float)s->escala;
+    dibujo_rect(0, 0, (float)s->bw, (float)s->bh, 0, C_FONDO);
+    dibujo_rect(20 * E, 88 * E, (W - 40) * E, E, 0, C_LINEA);
+    for (int i = 0; i < nbtn; i++) {
+        const Btn *b = &btn[i];
+        uint32_t c = i == encima ? C_ENCIMA : C_BOTON;
+        if (b->tipo == B_SINO && *filas[b->fila].v && i != encima) c = C_SI;
+        if (b->tipo == B_PESTANA && b->fila == pestana) c = C_CAMPO_ACTIVO;
+        if (b->tipo == B_TEXTO) { /* campo de texto: marco + fondo oscuro */
+            dibujo_rect(b->x * E, b->y * E, b->w * E, b->h * E, 6 * E,
+                        editando == b->fila ? C_CAMPO_ACTIVO : i == encima ? C_ENCIMA : C_BOTON);
+            dibujo_rect((b->x + 1.5f) * E, (b->y + 1.5f) * E, (b->w - 3) * E, (b->h - 3) * E, 5 * E, C_CAMPO);
+            continue;
+        }
+        dibujo_rect(b->x * E, b->y * E, b->w * E, b->h * E, 6 * E, c);
+    }
+    dibujo_glifos(fuente, &gl, 0, gl.n);
+}
+
+static void refrescar(Sup *s)
+{
+    componer_ventana();
+    sup_pintar(s);
+}
+
+static void guardar(void)
+{
+    if (ajustes_guardar()) {
+        snprintf(estado_anki, sizeof estado_anki, "no pude escribir %s", ajustes_ruta());
+        anki_bien = 0;
+    }
+}
+
+/* Pide a Anki los mazos, tipos de nota y campos del tipo elegido. */
+static void cargar_listas(void)
+{
+    char err[300];
+    int n0 = anki_listar("deckNames", NULL, opciones[L_MAZOS], MAX_OPC, err, sizeof err);
+    int n1 = n0 < 0 ? -1 : anki_listar("modelNames", NULL, opciones[L_MODELOS], MAX_OPC, err, sizeof err);
+    if (n1 < 0) {
+        snprintf(estado_anki, sizeof estado_anki, "%s", err);
+        anki_bien = 0;
+        listas_cargadas = 0;
+        return;
+    }
+    int n2 = anki_listar("modelFieldNames", aj.modelo, opciones[L_CAMPOS], MAX_OPC, err, sizeof err);
+    nopciones[L_MAZOS] = n0;
+    nopciones[L_MODELOS] = n1;
+    nopciones[L_CAMPOS] = n2 < 0 ? 0 : n2;
+    listas_cargadas = 1;
+    if (n2 < 0) {
+        snprintf(estado_anki, sizeof estado_anki, "%s", err);
+        anki_bien = 0;
+    } else {
+        anki_bien = anki_probar(estado_anki, sizeof estado_anki) == 0;
+    }
+}
+
+/* ◀ ▶ sobre una lista de Anki: el valor actual puede no estar (se empieza desde el principio). */
+static void mover_lista(const Fila *f, int paso)
+{
+    if (!listas_cargadas) {
+        cargar_listas();
+        if (!listas_cargadas) return;
+    }
+    int n = nopciones[f->lista], extra = f->vacio_ok, total = n + extra, actual = -1;
+    if (!total) return;
+    for (int i = 0; i < n; i++)
+        if (!strcmp(opciones[f->lista][i], f->s)) actual = i + extra;
+    if (actual < 0 && extra && !f->s[0]) actual = 0;
+    actual = actual < 0 ? (paso > 0 ? 0 : total - 1) : (actual + paso + total) % total;
+    snprintf(f->s, f->cap, "%s", actual < extra ? "" : opciones[f->lista][actual - extra]);
+    if (f->lista == L_MODELOS) { /* otro tipo de nota: otros campos */
+        char err[300];
+        int n2 = anki_listar("modelFieldNames", aj.modelo, opciones[L_CAMPOS], MAX_OPC, err, sizeof err);
+        nopciones[L_CAMPOS] = n2 < 0 ? 0 : n2;
+    }
+    anki_bien = anki_probar(estado_anki, sizeof estado_anki) == 0;
+}
+
+static void terminar_edicion(void)
+{
+    if (editando < 0) return;
+    int era = editando;
+    recortar(filas[era].s);
+    editando = -1;
+    if (filas[era].s == aj.anki_url) listas_cargadas = 0;
+    guardar();
+}
+
+static int btn_en(double x, double y)
+{
+    for (int i = 0; i < nbtn; i++)
+        if (x >= btn[i].x && x <= btn[i].x + btn[i].w && y >= btn[i].y && y <= btn[i].y + btn[i].h) return i;
+    return -1;
+}
+
+static void actualizar_encima(void)
+{
+    int e = btn_en(px_, py_);
+    wl_cursor(e < 0 ? 0 : btn[e].tipo == B_TEXTO ? 2 : 1);
+    if (e != encima) {
+        encima = e;
+        sup_pintar(&ven);
+    }
+}
+
+static void p_enter(Sup *s, double x, double y)
+{
+    (void)s;
+    px_ = x;
+    py_ = y;
+    actualizar_encima();
+}
+static void p_leave(Sup *s)
+{
+    (void)s;
+    if (encima >= 0) {
+        encima = -1;
+        sup_pintar(&ven);
+    }
+}
+static void p_motion(Sup *s, double x, double y)
+{
+    (void)s;
+    px_ = x;
+    py_ = y;
+    actualizar_encima();
+}
+static void p_button(Sup *s, uint32_t b, int apretado)
+{
+    (void)s;
+    if (!apretado || b != BTN_LEFT) return;
+    int i = btn_en(px_, py_);
+    if (editando >= 0 && (i < 0 || btn[i].tipo != B_TEXTO || btn[i].fila != editando)) terminar_edicion();
+    if (i < 0) {
+        refrescar(&ven);
+        return;
+    }
+    const Btn *bt = &btn[i];
+    const Fila *f = bt->fila >= 0 && bt->tipo != B_PESTANA ? &filas[bt->fila] : NULL;
+    switch (bt->tipo) {
+    case B_PESTANA: pestana = bt->fila; break;
+    case B_PROBAR: cargar_listas(); break;
+    case B_TEXTO: editando = bt->fila; break;
+    case B_SINO: *f->v = !*f->v; guardar(); break;
+    case B_MENOS:
+    case B_MAS:
+        *f->v = limitar(f, *f->v + (bt->tipo == B_MAS ? f->paso : -f->paso));
+        guardar();
+        break;
+    case B_ANT:
+    case B_SIG: {
+        int paso = bt->tipo == B_SIG ? 1 : -1;
+        if (f->tipo == LISTA) mover_lista(f, paso);
+        else {
+            int n = 0, act = 0;
+            while (f->valores[n]) n++;
+            for (int k = 0; k < n; k++)
+                if (f->v ? atoi(f->valores[k]) == *f->v : !strcmp(f->s, f->valores[k])) act = k;
+            act = (act + paso + n) % n;
+            if (f->v) *f->v = atoi(f->valores[act]);
+            else snprintf(f->s, f->cap, "%s", f->valores[act]);
+        }
+        guardar();
+        break;
+    }
+    }
+    refrescar(&ven);
+    actualizar_encima(); /* los botones pueden haber cambiado de lugar (otra pestaña) */
+}
+/* La rueda sobre una fila numérica también la cambia. */
+static void p_axis(Sup *s, double v)
+{
+    (void)s;
+    static double acum;
+    acum += v;
+    if (acum > -10 && acum < 10) return; /* un "clic" de rueda son 10-15; el touchpad manda de a poco */
+    int paso = acum < 0 ? 1 : -1;
+    acum = 0;
+    int fila = (int)((py_ - Y_FILAS) / FILA_ALTO), k = 0;
+    if (py_ < Y_FILAS) return;
+    for (int i = 0; i < NFILAS; i++) {
+        if (filas[i].pestana != pestana) continue;
+        if (k++ != fila) continue;
+        const Fila *f = &filas[i];
+        if (f->tipo != NUM) return;
+        int n = limitar(f, *f->v + paso * f->paso);
+        if (n == *f->v) return;
+        *f->v = n;
+        guardar();
+        refrescar(&ven);
+        return;
+    }
+}
+
+/* Teclado: solo para el campo de texto que se está editando. */
+static void p_tecla(Sup *s, uint32_t sym, const char *utf8)
+{
+    (void)s;
+    if (editando < 0) {
+        if (sym == XKB_KEY_Escape) ven.cerrada = 1;
+        return;
+    }
+    const Fila *f = &filas[editando];
+    size_t n = strlen(f->s);
+    if (sym == XKB_KEY_Return || sym == XKB_KEY_KP_Enter || sym == XKB_KEY_Escape || sym == XKB_KEY_Tab) {
+        terminar_edicion();
+    } else if (sym == XKB_KEY_BackSpace) {
+        while (n && (f->s[n - 1] & 0xC0) == 0x80) n--; /* bytes de continuación UTF-8 */
+        if (n) n--;
+        f->s[n] = 0;
+    } else if ((unsigned char)utf8[0] >= 0x20 && utf8[0] != 0x7f && n + strlen(utf8) < f->cap) {
+        strcat(f->s, utf8);
+    }
+    refrescar(&ven);
+    actualizar_encima();
+}
+
+int ajustes_ventana(const char *patron_fuente)
+{
+    static const WlPuntero pt = {p_enter, p_leave, p_motion, p_button, p_axis, p_tecla};
+    ajustes_cargar();
+    if (wl_iniciar(&pt) || !(fuente = fuente_abrir(patron_fuente))) return 1;
+    ven.pintar = pintar;
+    ven.refrescar = refrescar;
+    sup_ventana(&ven, "yomiocr · configuración", W, ALTO);
+    while (!ven.cerrada && wl_display_dispatch(wl_dpy()) >= 0) {
+    }
+    terminar_edicion();
+    wl_explicar_error();
+    return 0;
+}

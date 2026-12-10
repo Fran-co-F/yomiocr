@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""
+Convierte uno o más diccionarios Yomitan (.zip) en un índice binario que yomipop
+mapea en memoria (mmap) y busca con búsqueda binaria: no hay parseo al arrancar.
+
+Uso: importar.py salida.ydx dic1.zip [dic2.zip ...]
+
+Formato (little endian, todo u32):
+  cabecera: magic "YDX1", n_claves, n_entradas, off_claves, off_refs, off_entradas, off_strings
+  claves:   n_claves × {str, ref_inicio, ref_cant}   ordenadas por bytes UTF-8 de la clave
+  refs:     u32 índices de entrada
+  entradas: n_entradas × {termino, lectura, reglas, glosa, puntaje(i32), dic}
+  strings:  UTF-8 terminados en NUL; los campos de arriba son offsets dentro de este bloque
+La glosa es texto plano: una línea por acepción, "① (n,vs) def; def; def".
+"""
+import json
+import re
+import struct
+import sys
+import zipfile
+from collections import defaultdict
+
+CIRCULOS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
+# Bloques de Jitendex que no van al popup.
+SALTEAR = {"forms", "example-sentence-a", "example-sentence-b", "xref", "xref-glossary",
+           "attribution", "attribution-footnote", "redirect-glossary"}
+# Códigos que sirven para filtrar la deconjugación (familias verbales/adjetivales).
+RE_REGLA = re.compile(r"^(v[15].*|vk|vs.*|vz|adj-i|adj-ix)$")
+
+
+def texto(n):
+    """Texto plano de un nodo de contenido estructurado (sin furigana)."""
+    if n is None:
+        return ""
+    if isinstance(n, str):
+        return n
+    if isinstance(n, list):
+        return "".join(texto(x) for x in n)
+    if isinstance(n, dict):
+        if n.get("tag") in ("rt", "rp", "img"):
+            return ""
+        t = texto(n.get("content"))
+        return t + " " if n.get("tag") in ("div", "li", "tr", "br") else t
+    return ""
+
+
+def acepciones(defs):
+    """Devuelve (lineas, codigos) a partir del campo de definiciones de Yomitan."""
+    lineas, codigos, pendientes, notas = [], [], [], []
+
+    def visitar(n):
+        if isinstance(n, list):
+            for x in n:
+                visitar(x)
+            return
+        if not isinstance(n, dict):
+            return
+        data = n.get("data") or {}
+        tipo = data.get("content")
+        if tipo in SALTEAR:
+            return
+        if data.get("code"):
+            pendientes.append(data["code"])
+            codigos.append(data["code"])
+        if tipo == "glossary":
+            c = n.get("content")
+            items = c if isinstance(c, list) else [c]
+            glosas = [re.sub(r"\s+", " ", texto(i)).strip() for i in items]
+            glosas = [g for g in glosas if g]
+            if glosas:
+                lineas.append((list(pendientes), "; ".join(glosas)))
+                pendientes.clear()
+            return
+        if tipo in ("sense-note", "info-gloss", "lang-source"):
+            t = re.sub(r"\s+", " ", texto(n)).strip()
+            if t and lineas:
+                notas.append((len(lineas) - 1, t))
+            return
+        visitar(n.get("content"))
+
+    for d in defs:
+        if isinstance(d, str):
+            if d.strip():
+                lineas.append(([], d.strip()))
+        elif isinstance(d, dict):
+            if d.get("type") == "text" and d.get("text", "").strip():
+                lineas.append(([], d["text"].strip()))
+            elif d.get("type") == "structured-content":
+                antes = len(lineas)
+                visitar(d.get("content"))
+                if len(lineas) == antes:  # diccionario sin marcas de "glossary"
+                    t = re.sub(r"\s+", " ", texto(d.get("content"))).strip()
+                    if t:
+                        lineas.append(([], t))
+
+    salida = []
+    for i, (cods, g) in enumerate(lineas):
+        num = CIRCULOS[i] if len(lineas) > 1 and i < len(CIRCULOS) else ("·" if len(lineas) > 1 else "")
+        pre = "(" + ",".join(cods) + ") " if cods else ""
+        salida.append((num + " " if num else "") + pre + g)
+        for (j, t) in notas:
+            if j == i:
+                salida.append("   ※ " + t)
+    return salida, codigos
+
+
+def tiene_kanji(s):
+    return any(0x3400 <= ord(c) <= 0x9FFF or 0xF900 <= ord(c) <= 0xFAFF for c in s)
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
+    salida, zips = sys.argv[1], sys.argv[2:]
+    entradas = []                 # (termino, lectura, reglas, glosa, puntaje, dic)
+    claves = defaultdict(list)    # superficie -> [índices de entrada]
+
+    for ndic, ruta in enumerate(zips):
+        with zipfile.ZipFile(ruta) as zf:
+            nombres = sorted((n for n in zf.namelist() if re.search(r"(^|/)term_bank_\d+\.json$", n)),
+                             key=lambda n: int(re.search(r"(\d+)\.json$", n).group(1)))
+            grupos = defaultdict(list)
+            sueltas = 0
+            for nom in nombres:
+                for fila in json.load(zf.open(nom)):
+                    seq = fila[6] if len(fila) > 6 and fila[6] else None
+                    if seq is None:
+                        sueltas += 1
+                        seq = ("s", sueltas)
+                    grupos[seq].append(fila)
+            for filas in grupos.values():
+                lineas, reglas, puntaje = [], set(), None
+                for f in filas:
+                    l, cods = acepciones(f[5])
+                    for x in l:
+                        if x not in lineas:
+                            lineas.append(x)
+                    reglas.update(r for r in f[3].split() if r)
+                    reglas.update(c for c in cods if RE_REGLA.match(c))
+                    puntaje = f[4] if puntaje is None else max(puntaje, f[4])
+                if not lineas or all(x.startswith("⟶") for x in lineas):
+                    continue  # vacía o solo redirección a otra entrada
+                termino, lectura = filas[0][0], filas[0][1] or ""
+                idx = len(entradas)
+                entradas.append((termino, lectura if lectura != termino else "", " ".join(sorted(reglas)),
+                                 "\n".join(lineas), int(puntaje or 0), ndic))
+                vistas = set()
+                for f in filas:
+                    for s in (f[0], f[1]):
+                        if s and s not in vistas:
+                            vistas.add(s)
+                            claves[s].append(idx)
+        print(f"{ruta}: {len(entradas)} entradas, {len(claves)} claves", file=sys.stderr)
+
+    strings = bytearray(b"\0")
+    cache = {"": 0}
+
+    def s(x):
+        if x not in cache:
+            cache[x] = len(strings)
+            strings.extend(x.encode() + b"\0")
+        return cache[x]
+
+    orden = sorted(claves, key=lambda k: k.encode())
+    tabla_claves, refs = bytearray(), bytearray()
+    nref = 0
+    for k in orden:
+        ids = sorted(set(claves[k]), key=lambda i: -entradas[i][4])
+        tabla_claves += struct.pack("<III", s(k), nref, len(ids))
+        refs += struct.pack(f"<{len(ids)}I", *ids)
+        nref += len(ids)
+    tabla_entradas = bytearray()
+    for (t, l, r, g, p, d) in entradas:
+        tabla_entradas += struct.pack("<IIIIiI", s(t), s(l), s(r), s(g), p, d)
+
+    cab = 4 + 6 * 4
+    off_claves = cab
+    off_refs = off_claves + len(tabla_claves)
+    off_entradas = off_refs + len(refs)
+    off_strings = off_entradas + len(tabla_entradas)
+    with open(salida, "wb") as f:
+        f.write(b"YDX1" + struct.pack("<6I", len(orden), len(entradas), off_claves, off_refs,
+                                      off_entradas, off_strings))
+        f.write(tabla_claves)
+        f.write(refs)
+        f.write(tabla_entradas)
+        f.write(strings)
+    print(f"{salida}: {len(orden)} claves, {len(entradas)} entradas, "
+          f"{(off_strings + len(strings)) / 1e6:.1f} MB", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

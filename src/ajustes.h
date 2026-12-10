@@ -1,0 +1,33 @@
+/*
+ * Ajustes de yomiocr: ~/.config/yomiocr/config.ini (clave = valor) y la ventana para editarlos.
+ * La primera vez, la parte de Anki se importa de ~/.config/meikipop/config.ini.
+ */
+#ifndef AJUSTES_H
+#define AJUSTES_H
+
+typedef struct {
+    /* popup */
+    int px_titulo, px_glosa;  /* tamaños de letra */
+    int ancho, alto_max;      /* píxeles lógicos */
+    int max_resultados;
+    int descargar_min;        /* minutos sin Shift hasta descargar los modelos (0 = nunca) */
+    /* Anki */
+    int anki;
+    char anki_url[128], mazo[128], modelo[128];
+    char c_palabra[64], c_lectura[64], c_significado[64], c_oracion[64], c_imagen[64];
+    char modo_imagen[16];     /* paragraph, fullscreen, both (los mismos valores que meikipop) */
+    char etiquetas[128];
+    int duplicados;           /* permitir notas repetidas */
+    int alcance_mazo;         /* buscar repetidas solo en el mazo (1) o en toda la colección (0) */
+} Ajustes;
+
+extern Ajustes aj;
+
+/* Lee el archivo si cambió desde la última vez (o lo crea). Devuelve 1 si hubo cambios. */
+int ajustes_cargar(void);
+int ajustes_guardar(void);
+const char *ajustes_ruta(void);
+
+/* La ventana de configuración (yomiocr -c). Bloquea hasta que se cierra. */
+int ajustes_ventana(const char *fuente);
+#endif

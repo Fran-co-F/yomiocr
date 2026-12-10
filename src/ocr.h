@@ -1,0 +1,40 @@
+/*
+ * OCR con los modelos de meikiocr (rtr46/meiki.text.*) corriendo en onnxruntime desde C.
+ * Dos pasos, igual que meikiocr:
+ *   1. detección: la imagen entera reducida a 960x544 -> cajas de líneas de texto;
+ *   2. reconocimiento: cada línea reducida a alto 32 -> caracteres con su caja.
+ * Acá el paso 2 se hace solo para la línea que está bajo el mouse (es el caro de repetir).
+ * Horizontal y vertical (縦書き): cada uno con su modelo de reconocimiento.
+ */
+#ifndef OCR_H
+#define OCR_H
+#include <stdint.h>
+
+#include "imagen.h"
+
+#define OCR_MAX_CARS 96 /* horizontal: 48 por línea; vertical: 24 por tramo, varios tramos */
+
+typedef struct {
+    uint32_t cp;          /* code point Unicode (el modelo devuelve esto directamente) */
+    int x0, y0, x1, y1;   /* caja en píxeles de la imagen */
+} Car;
+
+typedef struct {
+    int x0, y0, x1, y1;   /* caja de la línea en píxeles de la imagen */
+    int vertical;         /* columna de 縦書き (más alta que ancha) */
+    int reconocida;
+    Car car[OCR_MAX_CARS];
+    int ncar;
+} Linea;
+
+typedef struct Ocr Ocr;
+
+/* modelo_vrec puede ser NULL: entonces se ignoran las columnas verticales. */
+Ocr *ocr_abrir(const char *modelo_det, const char *modelo_rec, const char *modelo_vrec);
+/* Descarga los modelos y devuelve la memoria al sistema. */
+void ocr_cerrar(Ocr *o);
+/* Detecta líneas (ordenadas de arriba a abajo). Devuelve cuántas escribió en out. */
+int ocr_detectar(Ocr *o, const Imagen *im, Linea *out, int max);
+/* Reconoce los caracteres de una línea ya detectada. */
+int ocr_reconocer(Ocr *o, const Imagen *im, Linea *l);
+#endif
