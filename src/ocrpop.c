@@ -549,16 +549,22 @@ static void fijar(void)
     if (anki_on) {
         char ya[400] = "";
         size_t k = 0;
-        for (int i = 0; i < nres && i < 64; i++) {
-            const char *term = dic_entrada(&dic, res[i].entrada).termino;
-            int r = anki_existe(term, dic_entrada(&dic, res[i].entrada).lectura, anki_msg, sizeof anki_msg);
-            if (r < 0) { /* Anki cerrado o mal configurado: avisar una vez y no insistir con el resto */
-                fprintf(stderr, "Anki: %s\n", anki_msg);
-                break;
+        const char *terms[64], *lects[64];
+        int existe[64], n = nres < 64 ? nres : 64;
+        for (int i = 0; i < n; i++) {
+            terms[i] = dic_entrada(&dic, res[i].entrada).termino;
+            lects[i] = dic_entrada(&dic, res[i].entrada).lectura;
+        }
+        double t = ms();
+        if (anki_existen(terms, lects, n, existe, anki_msg, sizeof anki_msg)) { /* Anki cerrado o mal configurado */
+            fprintf(stderr, "Anki: %s\n", anki_msg);
+        } else {
+            if (cfg.verbose) fprintf(stderr, "Anki: %d palabras consultadas en %.0f ms\n", n, ms() - t);
+            for (int i = 0; i < n; i++) {
+                anki_estado[i] = existe[i] ? A_EXISTE : A_NUEVA;
+                if (existe[i] && !strstr(ya, terms[i]) && k + strlen(terms[i]) + 8 < sizeof ya)
+                    k += (size_t)snprintf(ya + k, sizeof ya - k, "%s%s", k ? "、" : "", terms[i]);
             }
-            anki_estado[i] = r ? A_EXISTE : A_NUEVA;
-            if (r && !strstr(ya, term) && k + strlen(term) + 8 < sizeof ya)
-                k += (size_t)snprintf(ya + k, sizeof ya - k, "%s%s", k ? "、" : "", term);
         }
         if (!anki_msg[0] && ya[0]) {
             snprintf(anki_msg, sizeof anki_msg, "ya tenés %s", ya);

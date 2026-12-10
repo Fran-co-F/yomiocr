@@ -194,69 +194,38 @@ static void escapar(const char *s, char *o, size_t cap)
 }
 
 /*
- * Texto "limpio" de un campo o término, para comparar: sin etiquetas HTML, &nbsp; como espacio y
- * sin espacios (ASCII ni el japonés 　) a los costados.
+ * Forma "normalizada" de un campo o término, para comparar: sin etiquetas HTML, &nbsp;, furigana de
+ * Anki (猫[ねこ]) ni entre paréntesis (容易 (たやす) い), sin ningún espacio (ASCII ni 　) y con
+ * katakana pasado a hiragana. Así 「 容易 (たやす) い&nbsp;」 y 「容易い」 dan lo mismo.
  */
-static void limpiar(const char *s, char *o, size_t cap)
+static void normalizar(const char *s, char *o, size_t cap)
 {
     size_t k = 0;
-    while (*s && k + 1 < cap) {
-        if (*s == '<') { /* etiqueta: se saltea entera */
-            const char *f = strchr(s, '>');
-            if (f) {
-                s = f + 1;
-                continue;
-            }
-        }
-        if (*s == '[') { /* furigana de Anki: 猫[ねこ] */
-            const char *f = strchr(s, ']');
-            if (f) {
-                s = f + 1;
-                continue;
-            }
+    while (*s && k + 5 < cap) {
+        const char *cierre = NULL;
+        if (*s == '<') cierre = strchr(s, '>');
+        else if (*s == '[') cierre = strchr(s, ']');
+        else if (*s == '(') cierre = strchr(s, ')');
+        else if (!strncmp(s, "（", 3)) cierre = strstr(s, "）");
+        if (cierre) { /* se saltea el grupo entero */
+            s = cierre + (*cierre == ')' || *cierre == '>' || *cierre == ']' ? 1 : 3);
+            continue;
         }
         if (!strncmp(s, "&nbsp;", 6)) {
-            o[k++] = ' ';
             s += 6;
             continue;
         }
-        o[k++] = *s++;
-    }
-    o[k] = 0;
-    char *a = o;
-    for (;;) { /* puntas: espacio ASCII o U+3000 (E3 80 80) */
-        if (*a == ' ' || *a == '\t' || *a == '\n' || *a == '\r') a++;
-        else if (!strncmp(a, "\xE3\x80\x80", 3)) a += 3;
-        else break;
-    }
-    size_t n = strlen(a);
-    for (;;) {
-        if (n && (a[n - 1] == ' ' || a[n - 1] == '\t' || a[n - 1] == '\n' || a[n - 1] == '\r')) n--;
-        else if (n >= 3 && !strncmp(a + n - 3, "\xE3\x80\x80", 3)) n -= 3;
-        else break;
-    }
-    memmove(o, a, n);
-    o[n] = 0;
-}
-
-/* Para comparar: limpio y con katakana pasado a hiragana (カワイイ = かわいい). */
-static void normalizar(const char *s, char *o, size_t cap)
-{
-    char l[1024];
-    limpiar(s, l, sizeof l);
-    size_t k = 0;
-    for (const char *p = l; *p && k + 5 < cap;) {
         int n;
-        uint32_t c = utf8_dec(p, &n);
+        uint32_t c = utf8_dec(s, &n);
         if (n < 1) break;
-        p += n;
+        s += n;
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0x3000) continue;
         if (c >= 0x30A1 && c <= 0x30F6) c -= 0x60;
         k += (size_t)utf8_enc(c, o + k);
     }
     o[k] = 0;
 }
 
-/* Lo mismo pero al revés, para pedirle a Anki la forma en katakana. */
 static void a_katakana(const char *s, char *o, size_t cap)
 {
     size_t k = 0;
@@ -271,88 +240,132 @@ static void a_katakana(const char *s, char *o, size_t cap)
     o[k] = 0;
 }
 
-/* findNotes con (campo:v1 OR campo:v2 ...), cada valor envuelto en `envoltura` ("" o "*"). */
-static json_object *consulta(const char *campo_e, char (*vals)[1100], int nv, const char *env, char *err, size_t cap)
+/*
+ * Agrega a q una forma de la palabra como regex: cada carácter escapado y, entre carácter y
+ * carácter, un furigana entre paréntesis opcional (容易 (たやす) い).
+ */
+#define FURI "(?:\\s*[(（][^)）]*[)）]\\s*)?"
+static size_t agregar_forma(char *q, size_t k, size_t cap, const char *forma)
 {
-    char mazo_e[512], q[6000];
+    for (const char *p = forma; *p && k + 64 < cap;) {
+        int n;
+        utf8_dec(p, &n);
+        if (n < 1) break;
+        if (p != forma) k += (size_t)snprintf(q + k, cap - k, "%s", FURI);
+        if (n == 1 && strchr("\\.^$|?*+()[]{}\"", *p)) q[k++] = '\\';
+        memcpy(q + k, p, (size_t)n);
+        k += (size_t)n;
+        p += n;
+    }
+    q[k] = 0;
+    return k;
+}
+
+/*
+ * El corazón de la búsqueda de repetidas: para n palabras (con su lectura) hace 2 pedidos a Anki
+ * en total, no 2-3 por palabra:
+ *   1) findNotes con una sola regex sobre el campo de palabra que acepta todas las formas
+ *      (término, lectura en hiragana y en katakana) con espacios, HTML y furigana alrededor;
+ *   2) notesInfo de lo que encontró, para saber cuál nota es de cuál palabra.
+ * existe[i] queda en 1/0. Si ids no es NULL, devuelve ahí las notas de la palabra 0.
+ */
+static int buscar(const char *const *term, const char *const *lect, int n, int *existe, json_object **ids, char *err,
+                  size_t cap)
+{
+    for (int i = 0; i < n; i++) existe[i] = 0;
+    if (ids) *ids = NULL;
+    json_object *campos = campos_modelo(err, cap);
+    if (!campos) return -1;
+    const char *campo = resolver(campos, aj.c_palabra);
+    if (!campo) {
+        snprintf(err, cap, "el tipo de nota '%s' no tiene el campo '%s'", aj.modelo, aj.c_palabra);
+        return -1;
+    }
+    char campo_e[128], mazo_e[512], forma[512], kata[512];
+    static char q[24000];
+    escapar(campo, campo_e, sizeof campo_e);
     size_t k = 0;
     if (aj.alcance_mazo) {
         escapar(aj.mazo, mazo_e, sizeof mazo_e);
         k += (size_t)snprintf(q, sizeof q, "\"deck:%s\" ", mazo_e);
     }
-    k += (size_t)snprintf(q + k, sizeof q - k, "(");
-    for (int i = 0; i < nv && k < sizeof q; i++)
-        k += (size_t)snprintf(q + k, sizeof q - k, "%s\"%s:%s%s%s\"", i ? " OR " : "", campo_e, env, vals[i], env);
-    if (k < sizeof q) snprintf(q + k, sizeof q - k, ")");
+    k += (size_t)snprintf(q + k, sizeof q - k, "\"%s:re:^(?:\\s|&nbsp;|<[^>]*>)*%s(?:", campo_e, FURI);
+    int primero = 1;
+    for (int i = 0; i < n && k + 2000 < sizeof q; i++) {
+        const char *formas[2] = {term[i], lect[i]};
+        for (int f = 0; f < 2; f++) {
+            if (!formas[f] || !formas[f][0]) continue;
+            normalizar(formas[f], forma, sizeof forma); /* en hiragana */
+            a_katakana(forma, kata, sizeof kata);
+            const char *v[2] = {forma, kata};
+            for (int m = 0; m < 2; m++) {
+                if (m && !strcmp(kata, forma)) continue; /* kanji solo: no hay versión katakana */
+                if (!primero) q[k++] = '|';
+                primero = 0;
+                k = agregar_forma(q, k, sizeof q, v[m]);
+            }
+        }
+    }
+    k += (size_t)snprintf(q + k, sizeof q - k, ")%s(?:\\[[^\\]]*\\])?(?:\\s|&nbsp;|<[^>]*>)*$\"", FURI);
+    if (primero) return 0; /* nada que buscar */
+
     json_object *p = json_object_new_object();
     json_object_object_add(p, "query", json_object_new_string(q));
-    return invocar("findNotes", p, err, cap);
-}
-
-/*
- * Notas cuyo campo de palabra es el término o su lectura (en hiragana o katakana), ignorando
- * espacios, HTML y furigana alrededor.
- */
-static json_object *buscar_notas(const char *termino, const char *lectura, char *err, size_t cap)
-{
-    char campo_e[128], n_term[1024], n_lect[1024], tmp[1024];
-    char vals[3][1100];
-    int nv = 0;
-    json_object *campos = campos_modelo(err, cap);
-    if (!campos) return NULL;
-    const char *campo = resolver(campos, aj.c_palabra);
-    if (!campo) {
-        snprintf(err, cap, "el tipo de nota '%s' no tiene el campo '%s'", aj.modelo, aj.c_palabra);
-        return NULL;
+    json_object *cand = invocar("findNotes", p, err, cap);
+    if (!cand) return -1;
+    if (!json_object_is_type(cand, json_type_array) || !json_object_array_length(cand)) {
+        json_object_put(cand);
+        if (ids) *ids = json_object_new_array();
+        return 0;
     }
-    escapar(campo, campo_e, sizeof campo_e);
-    normalizar(termino, n_term, sizeof n_term);
-    normalizar(lectura ? lectura : "", n_lect, sizeof n_lect);
-    limpiar(termino, tmp, sizeof tmp);
-    escapar(tmp, vals[nv++], sizeof vals[0]);
-    if (n_lect[0] && strcmp(n_lect, n_term)) {
-        escapar(n_lect, vals[nv++], sizeof vals[0]); /* lectura en hiragana */
-        a_katakana(n_lect, tmp, sizeof tmp);
-        escapar(tmp, vals[nv++], sizeof vals[0]); /* y en katakana */
-    } else if (strcmp(tmp, n_term)) {
-        escapar(n_term, vals[nv++], sizeof vals[0]); /* término en katakana: también en hiragana */
-    }
-
-    /* 1) exacta: el caso normal, una sola consulta */
-    json_object *ids = consulta(campo_e, vals, nv, "", err, cap);
-    if (!ids || (json_object_is_type(ids, json_type_array) && json_object_array_length(ids) > 0)) return ids;
-    json_object_put(ids);
-
-    /* 2) el campo contiene alguna forma: traer esas notas y comparar el campo normalizado */
-    json_object *cand = consulta(campo_e, vals, nv, "*", err, cap);
-    if (!cand || !json_object_is_type(cand, json_type_array) || !json_object_array_length(cand)) return cand;
-    if (json_object_array_length(cand) > 300) json_object_array_del_idx(cand, 300, json_object_array_length(cand) - 300);
-    json_object *p = json_object_new_object();
+    p = json_object_new_object();
     json_object_object_add(p, "notes", cand); /* p se queda con cand */
     json_object *info = invocar("notesInfo", p, err, cap);
-    if (!info) return NULL;
-    json_object *out = json_object_new_array();
-    for (size_t i = 0; json_object_is_type(info, json_type_array) && i < json_object_array_length(info); i++) {
-        json_object *n = json_object_array_get_idx(info, i), *fs, *f, *v, *id;
-        if (!json_object_object_get_ex(n, "fields", &fs) || !json_object_object_get_ex(fs, campo, &f) ||
-            !json_object_object_get_ex(f, "value", &v) || !json_object_object_get_ex(n, "noteId", &id))
+    if (!info) return -1;
+
+    /* formas normalizadas de cada palabra, para comparar con cada nota */
+    static char nt[64][512], nl[64][512];
+    if (n > 64) n = 64;
+    for (int i = 0; i < n; i++) {
+        normalizar(term[i] ? term[i] : "", nt[i], sizeof nt[i]);
+        normalizar(lect[i] ? lect[i] : "", nl[i], sizeof nl[i]);
+    }
+    if (ids) *ids = json_object_new_array();
+    for (size_t a = 0; json_object_is_type(info, json_type_array) && a < json_object_array_length(info); a++) {
+        json_object *nota = json_object_array_get_idx(info, a), *fs, *f, *v, *id;
+        if (!json_object_object_get_ex(nota, "fields", &fs) || !json_object_object_get_ex(fs, campo, &f) ||
+            !json_object_object_get_ex(f, "value", &v) || !json_object_object_get_ex(nota, "noteId", &id))
             continue;
         char val[1024];
         normalizar(json_object_get_string(v), val, sizeof val);
-        if (!strcmp(val, n_term) || (n_lect[0] && !strcmp(val, n_lect)))
-            json_object_array_add(out, json_object_get(id));
+        for (int i = 0; i < n; i++)
+            if (!strcmp(val, nt[i]) || (nl[i][0] && !strcmp(val, nl[i]))) {
+                existe[i] = 1;
+                if (i == 0 && ids) json_object_array_add(*ids, json_object_get(id));
+            }
     }
     json_object_put(info);
-    return out;
+    return 0;
+}
+
+int anki_existen(const char *const *terminos, const char *const *lecturas, int n, int *existe, char *err, size_t cap)
+{
+    return buscar(terminos, lecturas, n, existe, NULL, err, cap);
 }
 
 int anki_existe(const char *termino, const char *lectura, char *err, size_t cap)
 {
-    json_object *ids = buscar_notas(termino, lectura, err, cap);
-    if (!ids) return -1;
-    int r = json_object_is_type(ids, json_type_array) && json_object_array_length(ids) > 0;
-    json_object_put(ids);
-    return r;
+    int e;
+    if (buscar(&termino, &lectura, 1, &e, NULL, err, cap)) return -1;
+    return e;
+}
+
+static json_object *buscar_notas(const char *termino, const char *lectura, char *err, size_t cap)
+{
+    int e;
+    json_object *ids = NULL;
+    if (buscar(&termino, &lectura, 1, &e, &ids, err, cap)) return NULL;
+    return ids ? ids : json_object_new_array();
 }
 
 int anki_ver(const char *termino, const char *lectura, char *err, size_t cap)

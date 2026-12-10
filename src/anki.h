@@ -18,7 +18,9 @@ typedef struct {
 
 /* 1 si ya hay una nota cuyo campo de palabra es el término o su lectura (hiragana o katakana, sin
  * importar espacios/HTML/furigana alrededor), 0 si no, -1 si error. lectura puede ser NULL. */
-int anki_existe(const char *termino, const char *lectura, char *err, size_t cap_err); /* -1: el motivo queda en err */
+int anki_existe(const char *termino, const char *lectura, char *err, size_t cap_err);
+/* Lo mismo para n palabras de una vez (2 pedidos a Anki en total): existe[i] = 1/0. -1 si error. */
+int anki_existen(const char *const *terminos, const char *const *lecturas, int n, int *existe, char *err, size_t cap_err); /* -1: el motivo queda en err */
 /* Agrega la nota. Devuelve el id (>0) o -1 dejando el motivo en err. */
 long long anki_agregar(const NotaAnki *n, char *err, size_t cap_err);
 /* Abre el navegador de Anki en las notas de ese término (lo que hace "✓ Anki" en meikipop). */
