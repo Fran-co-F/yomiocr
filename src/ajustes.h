@@ -14,6 +14,7 @@ typedef struct {
     char zona[16];            /* "pantalla" o "AxB": zona lógica alrededor del mouse que se lee */
     char tema[16];            /* yomiocr, sistema (noctalia) o propio (ver tema.h) */
     int opacidad;             /* del fondo del popup, en % */
+    int blur;                 /* pedirle al compositor que difumine lo que queda detrás */
     char color_fondo[16], color_texto[16], color_acento[16]; /* tema propio: "#rrggbb" */
     /* Anki */
     int anki;

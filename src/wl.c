@@ -2,6 +2,7 @@
 
 #include <GLES2/gl2.h>
 #include <errno.h>
+#include <math.h>
 #include <sys/mman.h>
 #include <unistd.h>
 #include <xkbcommon/xkbcommon.h>
@@ -15,6 +16,7 @@
 #include "texto.h"
 #include "viewporter-client-protocol.h"
 #include "wlr-screencopy-unstable-v1-client-protocol.h"
+#include "ext-background-effect-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
 static struct wl_display *dpy;
@@ -51,6 +53,14 @@ static int nsalidas;
 struct wl_display *wl_dpy(void) { return dpy; }
 
 static struct wl_shm *shm;
+static struct ext_background_effect_manager_v1 *efectos;
+static uint32_t efectos_caps;
+static void ef_caps(void *d, struct ext_background_effect_manager_v1 *m, uint32_t flags)
+{
+    (void)d, (void)m;
+    efectos_caps = flags;
+}
+static const struct ext_background_effect_manager_v1_listener ef_listener = {ef_caps};
 static struct zwlr_screencopy_manager_v1 *screencopy;
 struct wl_shm *wl_shm_(void) { return shm; }
 struct zwlr_screencopy_manager_v1 *wl_screencopy(void) { return screencopy; }
@@ -84,6 +94,38 @@ static void tamano_buffer(Sup *s)
     wp_viewport_set_destination(s->vp, s->w, s->h);
 }
 
+/*
+ * Blur del compositor detrás de la superficie (ext-background-effect-v1). La región es la forma del
+ * popup: rectángulo con las esquinas redondeadas en escalones de 1 px, así el blur no asoma por
+ * fuera del borde redondeado. Se manda solo cuando cambia; se aplica con el próximo commit.
+ */
+static void actualizar_blur(Sup *s)
+{
+    if (!efectos || !(efectos_caps & EXT_BACKGROUND_EFFECT_MANAGER_V1_CAPABILITY_BLUR) || !s->wl) return;
+    if (!s->be && s->blur <= 0) return;
+    if (s->be && s->blur_w == s->w && s->blur_h == s->h && s->blur_puesto == s->blur) return;
+    if (!s->be) s->be = ext_background_effect_manager_v1_get_background_effect(efectos, s->wl);
+    if (s->blur <= 0) {
+        ext_background_effect_surface_v1_set_blur_region(s->be, NULL);
+    } else {
+        struct wl_region *rg = wl_compositor_create_region(compositor);
+        int r = s->blur * 2 > s->h ? s->h / 2 : s->blur, w = s->w, h = s->h;
+        if (r * 2 > w) r = w / 2;
+        wl_region_add(rg, 0, r, w, h - 2 * r);
+        for (int i = 0; i < r; i++) {
+            double dy = r - i - 0.5;
+            int in = (int)ceil(r - sqrt((double)r * r - dy * dy));
+            wl_region_add(rg, in, i, w - 2 * in, 1);
+            wl_region_add(rg, in, h - 1 - i, w - 2 * in, 1);
+        }
+        ext_background_effect_surface_v1_set_blur_region(s->be, rg);
+        wl_region_destroy(rg);
+    }
+    s->blur_w = s->w;
+    s->blur_h = s->h;
+    s->blur_puesto = s->blur;
+}
+
 void sup_pintar(Sup *s)
 {
     if (!s->configurado || !s->ew) return;
@@ -91,6 +133,7 @@ void sup_pintar(Sup *s)
     dibujo_inicio(s->bw, s->bh);
     s->pintar(s);
     dibujo_fin();
+    actualizar_blur(s);
     eglSwapBuffers(edpy, s->es); /* adjunta el buffer y hace commit */
 }
 
@@ -148,9 +191,11 @@ void sup_input(Sup *s, int recibe)
 void sup_crear(Sup *s, struct wl_output *salida, uint32_t anclas, int w, int h, double escala)
 {
     void (*pintar)(Sup *) = s->pintar, (*refr)(Sup *) = s->refrescar;
+    int blur = s->blur; /* lo elige el dueño, como pintar/refrescar */
     memset(s, 0, sizeof *s);
     s->pintar = pintar;
     s->refrescar = refr;
+    s->blur = blur;
     s->escala = escala;
     s->wl = wl_compositor_create_surface(compositor);
     wl_surface_set_user_data(s->wl, s); /* para saber qué Sup es en los eventos del puntero */
@@ -194,9 +239,11 @@ static const struct xdg_wm_base_listener wm_listener = {wm_ping};
 void sup_ventana(Sup *s, const char *titulo, int w, int h)
 {
     void (*pintar)(Sup *) = s->pintar, (*refr)(Sup *) = s->refrescar;
+    int blur = s->blur; /* lo elige el dueño, como pintar/refrescar */
     memset(s, 0, sizeof *s);
     s->pintar = pintar;
     s->refrescar = refr;
+    s->blur = blur;
     s->escala = 1;
     s->w = w;
     s->h = h;
@@ -223,6 +270,7 @@ void sup_destruir(Sup *s)
         eglDestroySurface(edpy, s->es);
     }
     if (s->ew) wl_egl_window_destroy(s->ew);
+    if (s->be) ext_background_effect_surface_v1_destroy(s->be);
     if (s->ls) zwlr_layer_surface_v1_destroy(s->ls);
     if (s->xt) xdg_toplevel_destroy(s->xt);
     if (s->xs) xdg_surface_destroy(s->xs);
@@ -232,9 +280,11 @@ void sup_destruir(Sup *s)
     if (sobre == s) sobre = NULL;
     if (foco == s) foco = NULL;
     void (*pintar)(Sup *) = s->pintar, (*refr)(Sup *) = s->refrescar;
+    int blur = s->blur; /* lo elige el dueño, como pintar/refrescar */
     memset(s, 0, sizeof *s);
     s->pintar = pintar;
     s->refrescar = refr;
+    s->blur = blur;
 }
 
 /* ---------- puntero: se reenvía al programa junto con la Sup ---------- */
@@ -439,7 +489,10 @@ static void reg_global(void *d, struct wl_registry *r, uint32_t id, const char *
         xdg_wm_base_add_listener(wm, &wm_listener, NULL);
     } else if (!strcmp(iface, wl_shm_interface.name))
         shm = wl_registry_bind(r, id, &wl_shm_interface, 1);
-    else if (!strcmp(iface, zwlr_screencopy_manager_v1_interface.name))
+    else if (!strcmp(iface, ext_background_effect_manager_v1_interface.name)) {
+        efectos = wl_registry_bind(r, id, &ext_background_effect_manager_v1_interface, 1);
+        ext_background_effect_manager_v1_add_listener(efectos, &ef_listener, NULL);
+    } else if (!strcmp(iface, zwlr_screencopy_manager_v1_interface.name))
         screencopy = wl_registry_bind(r, id, &zwlr_screencopy_manager_v1_interface, ver < 3 ? ver : 3);
     else if (!strcmp(iface, hyprland_global_shortcuts_manager_v1_interface.name))
         atajos = wl_registry_bind(r, id, &hyprland_global_shortcuts_manager_v1_interface, 1);

@@ -15,7 +15,7 @@
 #include "wl.h"
 
 Ajustes aj = {
-    .px_titulo = 22, .px_glosa = 15, .ancho = 460, .alto_max = 560, .max_resultados = 10, .descargar_min = 5, .zona = "1280x720", .tema = "yomiocr", .opacidad = 96,
+    .px_titulo = 22, .px_glosa = 15, .ancho = 460, .alto_max = 560, .max_resultados = 10, .descargar_min = 5, .zona = "1280x720", .tema = "yomiocr", .opacidad = 96, .blur = 1,
     .color_fondo = "#1c1c25", .color_texto = "#e3e3e8", .color_acento = "#8a8ab8",
     .anki = 0, .anki_url = "http://127.0.0.1:8765", .mazo = "Default", .modelo = "Basic",
     .c_palabra = "Front", .c_significado = "Back", .modo_imagen = "paragraph", .etiquetas = "yomiocr",
@@ -59,6 +59,7 @@ static const Fila filas[] = {
     {"zona", "Zona que se lee", "", OPCION, 0, S(zona), .valores = zonas, .nombres = zonas_n},
     {"tema", "Colores", "", OPCION, 0, S(tema), .valores = temas, .nombres = temas_n},
     {"opacidad", "Opacidad del fondo", "%", NUM, 0, &aj.opacidad, 50, 100, 2},
+    {"blur", "Difuminar lo de atrás", "", SINO, 0, &aj.blur},
     {"color_fondo", "Color: fondo", "", COLOR, 0, S(color_fondo)},
     {"color_texto", "Color: texto", "", COLOR, 0, S(color_texto)},
     {"color_acento", "Color: acento", "", COLOR, 0, S(color_acento)},

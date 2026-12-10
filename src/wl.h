@@ -29,6 +29,9 @@ struct Sup {
     int bw, bh;     /* tamaño del buffer en píxeles reales (= lógico × escala) */
     double escala;
     int configurado;
+    int blur;       /* radio (lógico) de las esquinas a difuminar detrás; 0 = sin blur */
+    struct ext_background_effect_surface_v1 *be;
+    int blur_w, blur_h, blur_puesto; /* lo último que se le pidió al compositor */
     void (*pintar)(Sup *);    /* dibuja con GL; el swap posterior hace el commit */
     void (*refrescar)(Sup *); /* opcional: se llama en vez de pintar tras configure/cambio de escala */
 };

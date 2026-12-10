@@ -286,6 +286,8 @@ static void mostrar(const Car *c)
 {
     double e = mon.escala;
     int mw = (int)(mon.w / e), mh = (int)(mon.h / e);
+    /* blur del compositor detrás, con el radio de las esquinas del borde (9) */
+    popup.blur = aj.blur && aj.opacidad < 100 ? 9 : 0;
     if (!popup_vivo) {
         popup.pintar = pintar;
         popup.refrescar = refrescar;

@@ -52,7 +52,8 @@ Para desinstalar: `make uninstall`.
   «del sistema» (noctalia 5: `make install` deja la plantilla de usuario
   `~/.config/noctalia/yomiocr.toml`, noctalia escribe la paleta en `~/.config/yomiocr/noctalia.ini`
   con cada cambio de tema y yomiocr la toma en el próximo Shift) o «propio» (fondo, texto y acento en hexadecimal; el resto se deriva). Opacidad del fondo
-  aparte. La ventana de configuración usa el mismo tema.
+  aparte; con opacidad < 100 %, el compositor difumina lo de atrás
+  (`ext-background-effect-v1`, sin reglas en la config de Hyprland; se puede apagar). La ventana de configuración usa el mismo tema.
 - **Oración para Anki**: la línea, cortada en el primer bloque de 3+ caracteres latinos de cada lado
   (romaji o traducción que el OCR pega al japonés).
 - **Modelos bajo demanda**: los modelos de OCR se cargan al primer Shift y se descargan tras unos
