@@ -1,8 +1,10 @@
 /*
  * Colores del popup y de la ventana de configuración. Salen de una paleta chica con roles al estilo
- * Material (los mismos que exporta noctalia en ~/.config/noctalia/colors.json):
+ * Material, los mismos que genera noctalia 5:
  *   aj.tema = "yomiocr" -> los colores de siempre
- *             "sistema" -> la paleta de noctalia (se relee sola cuando cambia)
+ *             "sistema" -> la paleta de noctalia: noctalia la escribe en ~/.config/yomiocr/noctalia.ini
+ *                          con la plantilla de usuario ~/.config/noctalia/yomiocr.toml (make install);
+ *                          se relee sola cuando cambia
  *             "propio"  -> fondo, texto y acento elegidos en la configuración
  */
 #ifndef TEMA_H

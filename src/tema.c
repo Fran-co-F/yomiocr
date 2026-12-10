@@ -1,7 +1,6 @@
 #define _GNU_SOURCE
 #include "tema.h"
 
-#include <json-c/json.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +15,7 @@ static char problema[300];
 typedef struct {
     uint32_t primary, secondary, tertiary, error;
     uint32_t surface, on_surface, surface_variant, on_surface_variant, outline;
+    uint32_t container_alto; /* surface_container_high: lo que Material usa para botones sobre surface */
 } Paleta;
 
 int tema_color(const char *s, uint32_t *c)
@@ -67,8 +67,7 @@ static void desde_paleta(const Paleta *p)
     tema.proceso = p->tertiary;
     tema.glosa = mezcla(p->on_surface, p->surface, 0.08f);
     tema.nota = p->on_surface_variant;
-    /* surface_variant suele ser casi igual al fondo: se lo acerca al contorno para que el botón se vea */
-    uint32_t base = mezcla(p->surface_variant, p->outline, 0.45f);
+    uint32_t base = p->container_alto;
     tema.boton = base;
     tema.boton_encima = mezcla(base, p->primary, 0.30f);
     tema.boton_ok = mezcla(base, p->tertiary, 0.35f);
@@ -80,39 +79,48 @@ static void desde_paleta(const Paleta *p)
     tema.campo = mezcla(p->surface, 0x000000ffu, 0.25f);
 }
 
+/* noctalia 5 escribe este archivo con la plantilla de usuario que instala «make install»
+ * (~/.config/noctalia/yomiocr.toml): una línea «rol = #rrggbb» por color. */
 static const char *ruta_noctalia(void)
 {
     static char r[512];
     const char *x = getenv("XDG_CONFIG_HOME"), *h = getenv("HOME");
-    if (x && x[0]) snprintf(r, sizeof r, "%s/noctalia/colors.json", x);
-    else snprintf(r, sizeof r, "%s/.config/noctalia/colors.json", h ? h : ".");
+    if (x && x[0]) snprintf(r, sizeof r, "%s/yomiocr/noctalia.ini", x);
+    else snprintf(r, sizeof r, "%s/.config/yomiocr/noctalia.ini", h ? h : ".");
     return r;
 }
 
 static int leer_noctalia(Paleta *p)
 {
-    json_object *j = json_object_from_file(ruta_noctalia());
-    if (!j) {
+    FILE *f = fopen(ruta_noctalia(), "r");
+    if (!f) {
         snprintf(problema, sizeof problema, "no pude leer %s", ruta_noctalia());
         return -1;
     }
-    struct { const char *clave; uint32_t *c; } m[] = {
-        {"mPrimary", &p->primary},           {"mSecondary", &p->secondary},
-        {"mTertiary", &p->tertiary},         {"mError", &p->error},
-        {"mSurface", &p->surface},           {"mOnSurface", &p->on_surface},
-        {"mSurfaceVariant", &p->surface_variant}, {"mOnSurfaceVariant", &p->on_surface_variant},
-        {"mOutline", &p->outline},
+    struct { const char *clave; uint32_t *c; int visto; } m[] = {
+        {"primary", &p->primary},           {"secondary", &p->secondary},
+        {"tertiary", &p->tertiary},         {"error", &p->error},
+        {"surface", &p->surface},           {"on_surface", &p->on_surface},
+        {"surface_variant", &p->surface_variant}, {"on_surface_variant", &p->on_surface_variant},
+        {"outline", &p->outline},           {"surface_container_high", &p->container_alto},
     };
-    int ok = 0;
-    for (size_t i = 0; i < sizeof m / sizeof m[0]; i++) {
-        json_object *v;
-        if (json_object_object_get_ex(j, m[i].clave, &v) && !tema_color(json_object_get_string(v), m[i].c)) continue;
-        snprintf(problema, sizeof problema, "a %s le falta %s", ruta_noctalia(), m[i].clave);
-        ok = -1;
-        break;
+    char linea[256];
+    while (fgets(linea, sizeof linea, f)) {
+        char *eq = strchr(linea, '=');
+        if (linea[0] == '#' || !eq) continue;
+        *eq = 0;
+        char *k = linea, *fin = eq;
+        while (fin > k && (fin[-1] == ' ' || fin[-1] == '\t')) *--fin = 0;
+        for (size_t i = 0; i < sizeof m / sizeof m[0]; i++)
+            if (!strcmp(k, m[i].clave) && !tema_color(eq + 1, m[i].c)) m[i].visto = 1;
     }
-    json_object_put(j);
-    return ok;
+    fclose(f);
+    for (size_t i = 0; i < sizeof m / sizeof m[0]; i++)
+        if (!m[i].visto) {
+            snprintf(problema, sizeof problema, "a %s le falta %s", ruta_noctalia(), m[i].clave);
+            return -1;
+        }
+    return 0;
 }
 
 int tema_cargar(void)
@@ -126,7 +134,8 @@ int tema_cargar(void)
     if (!strcmp(aj.tema, "sistema")) {
         struct stat st;
         if (stat(ruta_noctalia(), &st)) {
-            snprintf(problema, sizeof problema, "no encontré %s (¿noctalia?)", ruta_noctalia());
+            snprintf(problema, sizeof problema, "noctalia todavía no escribió %s: cambiá el tema o el fondo una vez",
+                     ruta_noctalia());
             noct_ok = 0;
         } else if (st.st_mtim.tv_sec != visto.tv_sec || st.st_mtim.tv_nsec != visto.tv_nsec || !noct_ok) {
             noct_ok = leer_noctalia(&noct) == 0;
@@ -151,6 +160,7 @@ int tema_cargar(void)
         p.surface_variant = mezcla(f, t, 0.10f);
         p.on_surface_variant = mezcla(t, f, 0.35f);
         p.outline = mezcla(f, t, 0.30f);
+        p.container_alto = mezcla(p.surface_variant, p.outline, 0.45f);
         desde_paleta(&p);
     } else {
         tema = propio_yomiocr;

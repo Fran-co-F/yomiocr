@@ -1,0 +1,6 @@
+# yomiocr: plantilla de usuario de noctalia. Cada vez que cambia el tema, noctalia escribe la paleta
+# en ~/.config/yomiocr/noctalia.ini y yomiocr la toma en el próximo Shift (tema «del sistema»).
+# La instala «make install» de yomiocr; «make uninstall» la borra.
+[theme.templates.user.yomiocr]
+input_path  = "$XDG_DATA_HOME/yomiocr/noctalia.ini"
+output_path = "$XDG_CONFIG_HOME/yomiocr/noctalia.ini"

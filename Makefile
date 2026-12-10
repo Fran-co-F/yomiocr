@@ -5,6 +5,7 @@ LDLIBS  = $(shell pkg-config --libs $(PKGS)) -ljpeg -lm
 
 PREFIX ?= $(HOME)/.local
 DATOS   = $(PREFIX)/share/yomiocr
+NOCTALIA = $(or $(XDG_CONFIG_HOME),$(HOME)/.config)/noctalia
 
 # onnxruntime: la del sistema si está (sudo pacman -S onnxruntime-cpu); si no, la del venv de
 # meikipop enlazada en third_party/onnxruntime/lib. En ese caso «make install» copia la librería
@@ -72,12 +73,18 @@ install: yomiocr
 ifdef ORT_PROPIA
 	install -Dm755 $(ORT_DIR)/libonnxruntime.so.1 $(PREFIX)/lib/yomiocr/libonnxruntime.so.1
 endif
+	install -Dm644 noctalia/plantilla.ini $(DATOS)/noctalia.ini
+	@# noctalia 5: plantilla de usuario (solo si noctalia está configurado en esta cuenta)
+	if [ -d $(NOCTALIA) ]; then \
+	  sed 's|"$$XDG_DATA_HOME/yomiocr/noctalia.ini"|"$(DATOS)/noctalia.ini"|' noctalia/yomiocr.toml > $(NOCTALIA)/yomiocr.toml; \
+	fi
 
 uninstall:
 	rm -f $(PREFIX)/bin/yomiocr $(PREFIX)/share/applications/yomiocr.desktop
 	rm -f $(PREFIX)/share/icons/hicolor/scalable/apps/yomiocr.svg
 	rm -rf $(PREFIX)/lib/yomiocr
-	rm -f $(DATOS)/jitendex.ydx $(DATOS)/deconjugator.json
+	rm -f $(DATOS)/jitendex.ydx $(DATOS)/deconjugator.json $(DATOS)/noctalia.ini
+	rm -f $(NOCTALIA)/yomiocr.toml
 
 clean:
 	rm -rf build yomipop yomiocr

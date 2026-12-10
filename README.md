@@ -49,8 +49,9 @@ Para desinstalar: `make uninstall`.
   vuelve a detectar (se reusan las líneas ya leídas). La imagen «pantalla» que va a Anki es siempre
   el monitor entero.
 - **Colores** (`yomiocr -c`, pestaña Popup, con vista previa en vivo): «yomiocr» (los de siempre),
-  «del sistema» (lee `~/.config/noctalia/colors.json` y lo vuelve a leer cuando noctalia cambia de
-  paleta) o «propio» (fondo, texto y acento en hexadecimal; el resto se deriva). Opacidad del fondo
+  «del sistema» (noctalia 5: `make install` deja la plantilla de usuario
+  `~/.config/noctalia/yomiocr.toml`, noctalia escribe la paleta en `~/.config/yomiocr/noctalia.ini`
+  con cada cambio de tema y yomiocr la toma en el próximo Shift) o «propio» (fondo, texto y acento en hexadecimal; el resto se deriva). Opacidad del fondo
   aparte. La ventana de configuración usa el mismo tema.
 - **Oración para Anki**: la línea, cortada en el primer bloque de 3+ caracteres latinos de cada lado
   (romaji o traducción que el OCR pega al japonés).
