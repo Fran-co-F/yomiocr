@@ -1,7 +1,7 @@
 /*
  * yomiocr: popup de diccionario sobre cualquier cosa en pantalla, como meikipop, en C.
  *
- *   Shift apretado  -> captura el monitor (grim), detecta líneas (OCR), y mientras lo mantenés
+ *   Shift apretado  -> captura el monitor (screencopy), detecta líneas (OCR), y mientras lo mantenés
  *                      busca la palabra bajo el mouse y muestra el popup al lado.
  *   Soltar Shift    -> el popup queda quieto y se vuelve clickeable: "＋ Anki" agrega la nota,
  *                      "✓ Anki" abre las que ya tenés; la rueda pasa entradas. Se cierra al salir
@@ -82,7 +82,9 @@ static char anki_msg[512];   /* último error de Anki: se muestra arriba del pop
 
 enum { INACTIVO, ESCANEANDO, FIJO } estado;
 
-static Imagen captura;       /* última captura del monitor (resolución física) */
+static Imagen captura;       /* lo que lee el OCR: la zona (o el monitor entero), en resolución física */
+static Imagen pantalla;      /* el monitor entero al apretar Shift: la imagen "pantalla" de Anki */
+static int pantalla_es_captura; /* sin zona: las dos son la misma imagen y pantalla queda vacía */
 static Monitor mon;          /* monitor capturado */
 static int cap_ox, cap_oy;   /* dónde empieza la captura dentro del monitor (píxeles físicos) */
 static Linea lineas[64];
@@ -377,14 +379,41 @@ static void escanear(void)
     int zx, zy, zw, zh;
     elegir_zona(cx - mon.x, cy - mon.y, &zx, &zy, &zw, &zh);
     double t0 = ms();
-    if (capturar(&mon, zx, zy, zw, zh, &captura)) {
+    /* Siempre el monitor entero (Anki lo puede querer); la zona se recorta en memoria. */
+    if (capturar(&mon, 0, 0, 0, 0, &pantalla)) {
         fprintf(stderr, "no se pudo capturar la pantalla\n");
         nlineas = 0;
         ox_ant = -1;
         return;
     }
-    cap_ox = (int)(zx * mon.escala + .5);
-    cap_oy = (int)(zy * mon.escala + .5);
+    if (zw > 0) {
+        cap_ox = (int)(zx * mon.escala + .5);
+        cap_oy = (int)(zy * mon.escala + .5);
+        int w = (int)(zw * mon.escala + .5), h = (int)(zh * mon.escala + .5);
+        if (cap_ox + w > pantalla.w) w = pantalla.w - cap_ox;
+        if (cap_oy + h > pantalla.h) h = pantalla.h - cap_oy;
+        if (captura.w != w || captura.h != h || !captura.rgb) {
+            imagen_liberar(&captura);
+            captura.rgb = malloc((size_t)w * (size_t)h * 3);
+            if (!captura.rgb) {
+                nlineas = 0;
+                ox_ant = -1;
+                return;
+            }
+            captura.w = w;
+            captura.h = h;
+        }
+        for (int y = 0; y < h; y++)
+            memcpy(captura.rgb + (size_t)y * (size_t)w * 3,
+                   pantalla.rgb + ((size_t)(cap_oy + y) * (size_t)pantalla.w + (size_t)cap_ox) * 3, (size_t)w * 3);
+        pantalla_es_captura = 0;
+    } else { /* sin zona: se intercambian los buffers en vez de copiar 11 MB */
+        Imagen t = captura;
+        captura = pantalla;
+        pantalla = t;
+        cap_ox = cap_oy = 0;
+        pantalla_es_captura = 1;
+    }
     double t1 = ms();
     uint64_t h = hash_imagen(&captura);
     int igual = h == hash_ant && cap_ox == ox_ant && cap_oy == oy_ant && !strcmp(mon.nombre, mon_ant);
@@ -592,7 +621,8 @@ static void agregar_a_anki(int i)
                 memcpy(par.rgb + (size_t)(y - y0) * (size_t)par.w * 3,
                        captura.rgb + ((size_t)y * (size_t)captura.w + (size_t)x0) * 3, (size_t)par.w * 3);
     }
-    NotaAnki nota = {en.termino, en.lectura, sig, oracion, captura.rgb ? &captura : NULL, par.rgb ? &par : NULL};
+    const Imagen *entera = !pantalla_es_captura && pantalla.rgb ? &pantalla : captura.rgb ? &captura : NULL;
+    NotaAnki nota = {en.termino, en.lectura, sig, oracion, entera, par.rgb ? &par : NULL};
     char err[512] = "";
     long long id = anki_agregar(&nota, err, sizeof err);
     free(par.rgb);
@@ -954,6 +984,7 @@ int main(int argc, char **argv)
     tray_cerrar();
     ocr_cerrar(ocr);
     imagen_liberar(&captura);
+    imagen_liberar(&pantalla);
     if (codigo) wl_explicar_error();
     return codigo;
 }
