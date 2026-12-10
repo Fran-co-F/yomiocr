@@ -12,6 +12,9 @@ typedef struct {
     int max_resultados;
     int descargar_min;        /* minutos sin Shift hasta descargar los modelos (0 = nunca) */
     char zona[16];            /* "pantalla" o "AxB": zona lógica alrededor del mouse que se lee */
+    char tema[16];            /* yomiocr, sistema (noctalia) o propio (ver tema.h) */
+    int opacidad;             /* del fondo del popup, en % */
+    char color_fondo[16], color_texto[16], color_acento[16]; /* tema propio: "#rrggbb" */
     /* Anki */
     int anki;
     char anki_url[128], mazo[128], modelo[128];

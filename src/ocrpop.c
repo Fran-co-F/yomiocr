@@ -38,6 +38,7 @@
 #include "tray.h"
 #include "buscar.h"
 #include "captura.h"
+#include "tema.h"
 #include "hypr.h"
 #include "ocr.h"
 #include "tecla.h"
@@ -53,23 +54,24 @@ static struct {
     int verbose;
 } cfg = {"Noto Sans CJK JP", 0};
 
-#define C_FONDO 0x1c1c25f5u
-#define C_BORDE 0x5b5b78ffu
-#define C_BORDE_FIJO 0x8a8ab8ffu
-#define C_TITULO 0xffffffffu
-#define C_LECTURA 0xa9b8d6ffu
-#define C_PROCESO 0xd6b56cffu
-#define C_GLOSA 0xe3e3e8ffu
-#define C_NOTA 0x9a9aa8ffu
-#define C_SEPARADOR 0x3a3a4cffu
-#define C_BOTON 0x2f3550ffu
-#define C_BOTON_OK 0x2c4a33ffu
-#define C_BOTON_TXT 0xdfe6ffffu
-#define C_BOTON_MAL 0x5a2c33ffu
-#define C_BOTON_ENCIMA 0x434b72ffu
-#define C_BOTON_OK_ENCIMA 0x3a6344ffu
-#define C_AVISO 0xe58a8affu
-#define C_INFO 0x8fd19effu
+/* Colores: salen del tema (tema.h: yomiocr, noctalia o propio). */
+#define C_FONDO tema.fondo
+#define C_BORDE tema.borde
+#define C_BORDE_FIJO tema.borde_fijo
+#define C_TITULO tema.titulo
+#define C_LECTURA tema.lectura
+#define C_PROCESO tema.proceso
+#define C_GLOSA tema.glosa
+#define C_NOTA tema.nota
+#define C_SEPARADOR tema.separador
+#define C_BOTON tema.boton
+#define C_BOTON_OK tema.boton_ok
+#define C_BOTON_TXT tema.boton_txt
+#define C_BOTON_MAL tema.boton_mal
+#define C_BOTON_ENCIMA tema.boton_encima
+#define C_BOTON_OK_ENCIMA tema.boton_ok_encima
+#define C_AVISO tema.aviso
+#define C_INFO tema.info
 
 /* ---------- estado ---------- */
 
@@ -187,6 +189,9 @@ static const char *texto_boton(int e)
     }
 }
 
+static float seps[64]; /* y (en píxeles del buffer) de las líneas que separan términos */
+static int nseps;
+
 /* Compone el contenido en glifos y devuelve el alto lógico. */
 static int componer_popup(void)
 {
@@ -196,6 +201,7 @@ static int componer_popup(void)
     int pt = (int)lround(aj.px_titulo * e), pl = (int)lround((aj.px_glosa - 1) * e), pg = (int)lround(aj.px_glosa * e);
     glifos.n = 0;
     nbotones = 0;
+    nseps = 0;
     if (estado == FIJO && anki_on && anki_msg[0]) { /* el error de Anki, arriba y a la vista */
         char t[600];
         snprintf(t, sizeof t, "Anki: %s", anki_msg);
@@ -203,6 +209,7 @@ static int componer_popup(void)
     }
     for (int i = scroll; i < nres && y < limite; i++) {
         Entrada en = dic_entrada(&dic, res[i].entrada);
+        if (i > scroll && nseps < 64) seps[nseps++] = y - 4 * E; /* separador arriba de cada término menos el primero */
         float alto_t = componer(fuente, &glifos, en.termino, (int)strlen(en.termino), pt, C_TITULO, pad, y, 0, 0, &a);
         if (en.lectura[0]) {
             char tmp[256];
@@ -254,15 +261,7 @@ static void pintar(Sup *s)
         if (i == encima && st != A_ENVIANDO) c = st == A_EXISTE || st == A_AGREGADA ? C_BOTON_OK_ENCIMA : C_BOTON_ENCIMA;
         dibujo_rect(botones[i].x, botones[i].y, botones[i].w, botones[i].h, 5 * E, c);
     }
-    /* separador fino arriba de cada término menos el primero */
-    int pt = (int)lround(aj.px_titulo * s->escala), primero = 1;
-    for (int k = 0; k < glifos.n; k++) {
-        const Glifo *g = &glifos.g[k];
-        if (g->px == pt && g->color == C_TITULO && fabsf(g->x - 12 * E) < 0.5f) {
-            if (!primero) dibujo_rect(12 * E, g->y - (float)g->px * 1.25f, (float)s->bw - 24 * E, E, 0, C_SEPARADOR);
-            primero = 0;
-        }
-    }
+    for (int k = 0; k < nseps; k++) dibujo_rect(12 * E, seps[k], (float)s->bw - 24 * E, E, 0, C_SEPARADOR);
     dibujo_glifos(fuente, &glifos, 0, glifos.n);
 }
 
@@ -887,6 +886,7 @@ int main(int argc, char **argv)
     if (dic_abrir(&dic, pd) || !(dc = deconj_cargar(ruta_reglas)) || !(fuente = fuente_abrir(cfg.fuente)) ||
         wl_iniciar(&puntero))
         return 1;
+    tema_cargar();
     anki_on = aj.anki;
 
     struct sigaction sa = {.sa_handler = senal};
@@ -981,7 +981,7 @@ int main(int argc, char **argv)
         }
         int ahora = !pausado && (tecla_shift() || shift_atajo);
         if (ahora && !antes) { /* Shift apretado: nueva captura */
-            if (ajustes_cargar() && popup_vivo) ocultar(); /* cambió la config (yomiocr -c) */
+            if ((ajustes_cargar() | tema_cargar()) && popup_vivo) ocultar(); /* cambió la config o el tema */
             anki_on = aj.anki;
             estado = ESCANEANDO;
             escanear();

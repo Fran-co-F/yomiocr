@@ -24,7 +24,7 @@ PROTOS  = wlr-layer-shell-unstable-v1 wlr-screencopy-unstable-v1 xdg-shell fract
           cursor-shape-v1 tablet-unstable-v2
 PROTO_H = $(PROTOS:%=build/%-client-protocol.h)
 PROTO_O = $(PROTOS:%=build/%-protocol.o)
-OBJS    = ocrpop ajustes anki tray wl ocr imagen captura hypr tecla texto dic deconj buscar
+OBJS    = ocrpop ajustes tema anki tray wl ocr imagen captura hypr tecla texto dic deconj buscar
 
 all: yomiocr
 

@@ -48,6 +48,10 @@ Para desinstalar: `make uninstall`.
   mientras el mouse no se acerque a sus bordes, y si la imagen no cambió desde el último Shift no se
   vuelve a detectar (se reusan las líneas ya leídas). La imagen «pantalla» que va a Anki es siempre
   el monitor entero.
+- **Colores** (`yomiocr -c`, pestaña Popup, con vista previa en vivo): «yomiocr» (los de siempre),
+  «del sistema» (lee `~/.config/noctalia/colors.json` y lo vuelve a leer cuando noctalia cambia de
+  paleta) o «propio» (fondo, texto y acento en hexadecimal; el resto se deriva). Opacidad del fondo
+  aparte. La ventana de configuración usa el mismo tema.
 - **Oración para Anki**: la línea, cortada en el primer bloque de 3+ caracteres latinos de cada lado
   (romaji o traducción que el OCR pega al japonés).
 - **Modelos bajo demanda**: los modelos de OCR se cargan al primer Shift y se descargan tras unos
@@ -68,6 +72,7 @@ Para desinstalar: `make uninstall`.
 | `src/texto.c` | 455 | HarfBuzz, corte de líneas, atlas FreeType, shaders de texto y rectángulos (SDF), ícono de bandeja |
 | `src/tray.c` | 374 | bandeja del sistema (`StatusNotifierItem` + `com.canonical.dbusmenu` vía `sd-bus`) |
 | `src/ocr.c` | 364 | onnxruntime: preproceso (bilineal, BGR, NCHW), detección, reconocimiento horizontal y vertical (por tramos), supresión de solapamientos |
+| `src/tema.c` | 165 | colores: paleta con roles (Material/noctalia) → los colores del popup y la ventana |
 | `src/captura.c` | 197 | `wlr-screencopy` a un buffer `shm` con cola de eventos propia; `grim` de respaldo |
 | `src/deconj.c` | 165 | deconjugación (puerto de meikipop, mismo `deconjugator.json`) |
 | `src/hypr.c` | 102 | socket IPC de Hyprland: cursor y monitores (incluye monitores rotados) |

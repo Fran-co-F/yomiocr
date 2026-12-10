@@ -10,11 +10,13 @@
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include "anki.h"
+#include "tema.h"
 #include "texto.h"
 #include "wl.h"
 
 Ajustes aj = {
-    .px_titulo = 22, .px_glosa = 15, .ancho = 460, .alto_max = 560, .max_resultados = 10, .descargar_min = 5, .zona = "1280x720",
+    .px_titulo = 22, .px_glosa = 15, .ancho = 460, .alto_max = 560, .max_resultados = 10, .descargar_min = 5, .zona = "1280x720", .tema = "yomiocr", .opacidad = 96,
+    .color_fondo = "#1c1c25", .color_texto = "#e3e3e8", .color_acento = "#8a8ab8",
     .anki = 0, .anki_url = "http://127.0.0.1:8765", .mazo = "Default", .modelo = "Basic",
     .c_palabra = "Front", .c_significado = "Back", .modo_imagen = "paragraph", .etiquetas = "yomiocr",
     .duplicados = 0, .alcance_mazo = 1,
@@ -22,7 +24,7 @@ Ajustes aj = {
 
 /* ---------- la tabla: archivo, ventana y límites salen de acá ---------- */
 
-enum { NUM, SINO, OPCION, LISTA, TEXTO };
+enum { NUM, SINO, OPCION, LISTA, TEXTO, COLOR };
 enum { L_MAZOS, L_MODELOS, L_CAMPOS }; /* listas que se le piden a Anki */
 
 typedef struct {
@@ -41,6 +43,8 @@ static const char *const modos[] = {"paragraph", "fullscreen", "both", NULL};
 static const char *const modos_n[] = {"la línea", "la pantalla", "las dos", NULL};
 static const char *const zonas[] = {"pantalla", "1920x1080", "1280x720", "960x540", NULL};
 static const char *const zonas_n[] = {"toda la pantalla", "grande (1920×1080)", "media (1280×720)", "chica (960×540)", NULL};
+static const char *const temas[] = {"yomiocr", "sistema", "propio", NULL};
+static const char *const temas_n[] = {"yomiocr", "del sistema (noctalia)", "propio", NULL};
 static const char *const alcances[] = {"1", "0", NULL};
 static const char *const alcances_n[] = {"en el mazo", "en toda la colección", NULL};
 
@@ -53,6 +57,11 @@ static const Fila filas[] = {
     {"resultados", "Entradas como máximo", "", NUM, 0, &aj.max_resultados, 1, 20, 1},
     {"descargar_min", "Descargar el OCR sin uso tras", "min", NUM, 0, &aj.descargar_min, 0, 60, 1},
     {"zona", "Zona que se lee", "", OPCION, 0, S(zona), .valores = zonas, .nombres = zonas_n},
+    {"tema", "Colores", "", OPCION, 0, S(tema), .valores = temas, .nombres = temas_n},
+    {"opacidad", "Opacidad del fondo", "%", NUM, 0, &aj.opacidad, 50, 100, 2},
+    {"color_fondo", "Color: fondo", "", COLOR, 0, S(color_fondo)},
+    {"color_texto", "Color: texto", "", COLOR, 0, S(color_texto)},
+    {"color_acento", "Color: acento", "", COLOR, 0, S(color_acento)},
 
     {"anki", "Botones de Anki", "", SINO, 1, &aj.anki},
     {"anki_url", "AnkiConnect", "", TEXTO, 1, S(anki_url)},
@@ -207,25 +216,28 @@ int ajustes_guardar(void)
 
 /* ---------- la ventana ---------- */
 
-#define W 600
+#define W_FILAS 600 /* la columna de ajustes; a la derecha va la vista previa */
+#define W_PREV 420
+#define W (W_FILAS + W_PREV)
 #define FILA_ALTO 34
 #define Y_FILAS 100
 #define NFILAS_PESTANA 13
 #define ALTO (Y_FILAS + NFILAS_PESTANA * FILA_ALTO + 96)
-#define X_CTRL (W - 20 - 260) /* donde empiezan los controles */
+#define X_CTRL (W_FILAS - 20 - 260) /* donde empiezan los controles */
 #define W_CTRL 260
 
-#define C_FONDO 0x1c1c25ffu
-#define C_TXT 0xe3e3e8ffu
-#define C_TENUE 0x9a9aa8ffu
-#define C_BOTON 0x2f3550ffu
-#define C_ENCIMA 0x434b72ffu
-#define C_SI 0x2c4a33ffu
-#define C_CAMPO 0x14141bffu
-#define C_CAMPO_ACTIVO 0x8a8ab8ffu
-#define C_OK 0x8fd19effu
-#define C_MAL 0xe58a8affu
-#define C_LINEA 0x2c2c3affu
+/* La ventana usa el mismo tema que el popup (tema.h). */
+#define C_FONDO (tema.fondo | 0xffu)
+#define C_TXT tema.glosa
+#define C_TENUE tema.nota
+#define C_BOTON tema.boton
+#define C_ENCIMA tema.boton_encima
+#define C_SI tema.boton_ok
+#define C_CAMPO tema.campo
+#define C_CAMPO_ACTIVO tema.borde_fijo
+#define C_OK tema.info
+#define C_MAL tema.aviso
+#define C_LINEA tema.separador
 
 enum { B_MENOS, B_MAS, B_SINO, B_ANT, B_SIG, B_TEXTO, B_PESTANA, B_PROBAR };
 typedef struct { float x, y, w, h; int tipo, fila; } Btn;
@@ -243,6 +255,15 @@ static int anki_bien = -1;
 #define MAX_OPC 128
 static char opciones[3][MAX_OPC][128];
 static int nopciones[3], listas_cargadas;
+
+/* Muestras de color (filas COLOR) y la vista previa: rectángulos que se dibujan antes del texto. */
+typedef struct { float x, y, w, h, r; uint32_t c; } Rect;
+static Rect rects[32];
+static int nrects;
+static char antes_edicion[256]; /* para volver atrás un color mal escrito */
+
+/* Las filas de color solo cuentan con el tema propio. */
+static int visible(const Fila *f) { return f->tipo != COLOR || !strcmp(aj.tema, "propio"); }
 
 static float ancho_texto(const char *s, int px)
 {
@@ -297,17 +318,68 @@ static const char *mostrado(const Fila *f, char *buf, size_t cap)
     return f->s[0] ? f->s : "(ninguno)";
 }
 
+/*
+ * Vista previa: un popup de mentira con los tamaños, el ancho y los colores actuales. Dibuja con las
+ * mismas piezas que el popup de verdad (texto + rectángulos redondeados).
+ */
+static void componer_vista(void)
+{
+    const float x0 = W_FILAS + 10, y0 = Y_FILAS, pad = 12;
+    float w = (float)aj.ancho;
+    if (w > W_PREV - 30) w = W_PREV - 30;
+    texto("Vista previa", 13, C_TENUE, x0, 62, 0);
+    int pt = aj.px_titulo, pg = aj.px_glosa, pl = aj.px_glosa - 1;
+    float y = y0 + 9, a, ytope = ALTO - 50;
+    int fondo = nrects; /* borde + fondo: se completan al final, cuando se sabe el alto */
+    nrects += 2;
+    texto("Anki: ya tenés 猫", pl, tema.info, x0 + pad, y, w - 2 * pad);
+    y += (float)pl * 1.45f + 5;
+    static const struct { const char *t, *l, *p, *g[3]; int ok; } ej[2] = {
+        {"猫", "ねこ", "« masu › past", {"① cat (Felis catus)", "② shamisen", "   ★ common · noun"}, 1},
+        {"猫舌", "ねこじた", "", {"① sensitivity to hot food", "② person who dislikes hot food", NULL}, 0},
+    };
+    for (int i = 0; i < 2 && y < ytope; i++) {
+        if (i && nrects < 32) rects[nrects++] = (Rect){x0 + pad, y - 4, w - 2 * pad, 1, 0, tema.separador};
+        texto(ej[i].t, pt, tema.titulo, x0 + pad, y, 0);
+        a = ancho_texto(ej[i].t, pt);
+        char lec[64];
+        snprintf(lec, sizeof lec, "【%s】", ej[i].l);
+        texto(lec, pl, tema.lectura, x0 + pad + a + 6, y + (float)pt * 1.12f - (float)pl * 1.12f, 0);
+        const char *bt = ej[i].ok ? "✓ Anki" : "＋ Anki";
+        float bw = ancho_texto(bt, pl) + 14, bh = (float)pl * 1.6f, bx = x0 + w - pad - bw, by = y + ((float)pt * 1.3f - bh) / 2;
+        if (nrects < 32) rects[nrects++] = (Rect){bx, by, bw, bh, 5, ej[i].ok ? tema.boton_ok : tema.boton};
+        texto(bt, pl, tema.boton_txt, bx + 7, by + (bh - (float)pl * 1.45f) / 2, 0);
+        y += (float)pt * 1.45f;
+        if (ej[i].p[0]) {
+            texto(ej[i].p, pl, tema.proceso, x0 + pad, y, w - 2 * pad);
+            y += (float)pl * 1.45f;
+        }
+        for (int k = 0; k < 3 && ej[i].g[k] && y < ytope; k++) {
+            int nota = !strncmp(ej[i].g[k], "   ", 3);
+            texto(ej[i].g[k] + (nota ? 3 : 0), nota ? pl : pg, nota ? tema.nota : tema.glosa, x0 + pad + (nota ? 16 : 0),
+                  y, w - 2 * pad);
+            y += (float)(nota ? pl : pg) * 1.45f;
+        }
+        y += 7;
+    }
+    float h = y - y0 + 3;
+    rects[fondo] = (Rect){x0, y0, w, h, 9, tema.borde_fijo};
+    rects[fondo + 1] = (Rect){x0 + 1.5f, y0 + 1.5f, w - 3, h - 3, 8, tema.fondo};
+}
+
 static void componer_ventana(void)
 {
     gl.n = 0;
     nbtn = 0;
+    nrects = 0;
+    componer_vista();
     texto("yomiocr · configuración", 20, C_TXT, 20, 14, 0);
     boton(20, 52, 120, 30, B_PESTANA, 0, "Popup");
     boton(146, 52, 120, 30, B_PESTANA, 1, "Anki");
     int k = 0;
     for (int i = 0; i < NFILAS; i++) {
         const Fila *f = &filas[i];
-        if (f->pestana != pestana) continue;
+        if (f->pestana != pestana || !visible(f)) continue;
         float y = Y_FILAS + (float)k++ * FILA_ALTO, by = y + 3, bh = FILA_ALTO - 6;
         texto(f->etiqueta, 15, C_TXT, 20, y + 6, 0);
         char buf[128];
@@ -325,21 +397,32 @@ static void componer_ventana(void)
             boton(X_CTRL + W_CTRL - 32, by, 32, bh, mas, i, f->tipo == NUM ? "＋" : "▶");
             break;
         }
-        case TEXTO: {
-            btn[nbtn++] = (Btn){X_CTRL, by, W_CTRL, bh, B_TEXTO, i};
+        case TEXTO:
+        case COLOR: {
+            float dx = 0;
+            if (f->tipo == COLOR) { /* muestra del color a la izquierda del campo */
+                uint32_t c;
+                if (!tema_color(f->s, &c) && nrects < 31) { /* con borde: si no, el color del fondo no se ve */
+                    rects[nrects++] = (Rect){X_CTRL, by, bh, bh, 6, C_TENUE};
+                    rects[nrects++] = (Rect){X_CTRL + 1.5f, by + 1.5f, bh - 3, bh - 3, 5, c};
+                }
+                dx = bh + 8;
+            }
+            btn[nbtn++] = (Btn){X_CTRL + dx, by, W_CTRL - dx, bh, B_TEXTO, i};
             char t[256];
             snprintf(t, sizeof t, "%s%s", f->s, editando == i ? "▏" : "");
-            texto_caja(t, 15, C_TXT, X_CTRL + 8, y + 6, W_CTRL - 16, 0);
+            texto_caja(t, 15, C_TXT, X_CTRL + dx + 8, y + 6, W_CTRL - dx - 16, 0);
             break;
         }
         }
     }
     float y = Y_FILAS + NFILAS_PESTANA * FILA_ALTO + 8;
+    if (pestana == 0 && tema_problema()[0]) texto(tema_problema(), 13, C_MAL, 20, y + 2, W_FILAS - 40);
     if (pestana == 1) {
         boton(20, y, 200, 30, B_PROBAR, -1, listas_cargadas ? "Probar Anki" : "Conectar con Anki");
         const char *m = estado_anki[0] ? estado_anki
                                        : "Abrí Anki y tocá «Conectar» para elegir mazo, tipo de nota y campos de listas.";
-        texto(m, 13, anki_bien < 0 ? C_TENUE : anki_bien ? C_OK : C_MAL, 232, y + 2, W - 252);
+        texto(m, 13, anki_bien < 0 ? C_TENUE : anki_bien ? C_OK : C_MAL, 232, y + 2, W_FILAS - 252);
     }
     char pie[600];
     snprintf(pie, sizeof pie, "Se guarda solo en %s", ajustes_ruta());
@@ -350,12 +433,22 @@ static void pintar(Sup *s)
 {
     float E = (float)s->escala;
     dibujo_rect(0, 0, (float)s->bw, (float)s->bh, 0, C_FONDO);
-    dibujo_rect(20 * E, 88 * E, (W - 40) * E, E, 0, C_LINEA);
+    dibujo_rect(20 * E, 88 * E, (W_FILAS - 40) * E, E, 0, C_LINEA);
+    dibujo_rect((W_FILAS - 1) * E, 60 * E, E, (ALTO - 80) * E, 0, C_LINEA);
+    for (int i = 0; i < nrects; i++) {
+        const Rect *r = &rects[i];
+        dibujo_rect(r->x * E, r->y * E, r->w * E, r->h * E, r->r * E, r->c);
+    }
     for (int i = 0; i < nbtn; i++) {
         const Btn *b = &btn[i];
         uint32_t c = i == encima ? C_ENCIMA : C_BOTON;
         if (b->tipo == B_SINO && *filas[b->fila].v && i != encima) c = C_SI;
-        if (b->tipo == B_PESTANA && b->fila == pestana) c = C_CAMPO_ACTIVO;
+        if (b->tipo == B_PESTANA && b->fila == pestana) { /* pestaña activa: rayita de acento abajo */
+            c = C_ENCIMA;
+            dibujo_rect((b->x + 8) * E, (b->y + b->h - 3) * E, (b->w - 16) * E, 2 * E, E, C_CAMPO_ACTIVO);
+            dibujo_rect(b->x * E, b->y * E, b->w * E, (b->h - 4) * E, 6 * E, c);
+            continue;
+        }
         if (b->tipo == B_TEXTO) { /* campo de texto: marco + fondo oscuro */
             dibujo_rect(b->x * E, b->y * E, b->w * E, b->h * E, 6 * E,
                         editando == b->fila ? C_CAMPO_ACTIVO : i == encima ? C_ENCIMA : C_BOTON);
@@ -369,6 +462,7 @@ static void pintar(Sup *s)
 
 static void refrescar(Sup *s)
 {
+    tema_cargar(); /* el tema puede haber cambiado (o noctalia cambió de colores) */
     componer_ventana();
     sup_pintar(s);
 }
@@ -433,6 +527,11 @@ static void terminar_edicion(void)
     if (editando < 0) return;
     int era = editando;
     recortar(filas[era].s);
+    uint32_t c;
+    if (filas[era].tipo == COLOR) {
+        if (tema_color(filas[era].s, &c)) snprintf(filas[era].s, filas[era].cap, "%s", antes_edicion); /* inválido */
+        else snprintf(filas[era].s, filas[era].cap, "#%06x", c >> 8);                     /* normalizado */
+    }
     editando = -1;
     if (filas[era].s == aj.anki_url) listas_cargadas = 0;
     guardar();
@@ -492,7 +591,10 @@ static void p_button(Sup *s, uint32_t b, int apretado)
     switch (bt->tipo) {
     case B_PESTANA: pestana = bt->fila; break;
     case B_PROBAR: cargar_listas(); break;
-    case B_TEXTO: editando = bt->fila; break;
+    case B_TEXTO:
+        if (editando != bt->fila) snprintf(antes_edicion, sizeof antes_edicion, "%s", f->s);
+        editando = bt->fila;
+        break;
     case B_SINO: *f->v = !*f->v; guardar(); break;
     case B_MENOS:
     case B_MAS:
@@ -531,7 +633,7 @@ static void p_axis(Sup *s, double v)
     int fila = (int)((py_ - Y_FILAS) / FILA_ALTO), k = 0;
     if (py_ < Y_FILAS) return;
     for (int i = 0; i < NFILAS; i++) {
-        if (filas[i].pestana != pestana) continue;
+        if (filas[i].pestana != pestana || !visible(&filas[i])) continue;
         if (k++ != fila) continue;
         const Fila *f = &filas[i];
         if (f->tipo != NUM) return;
@@ -571,6 +673,7 @@ int ajustes_ventana(const char *patron_fuente)
 {
     static const WlPuntero pt = {p_enter, p_leave, p_motion, p_button, p_axis, p_tecla};
     ajustes_cargar();
+    tema_cargar();
     if (wl_iniciar(&pt) || !(fuente = fuente_abrir(patron_fuente))) return 1;
     ven.pintar = pintar;
     ven.refrescar = refrescar;
