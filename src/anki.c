@@ -3,6 +3,7 @@
 #include "anki.h"
 
 #include "ajustes.h"
+#include "utf8.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -207,6 +208,13 @@ static void limpiar(const char *s, char *o, size_t cap)
                 continue;
             }
         }
+        if (*s == '[') { /* furigana de Anki: 猫[ねこ] */
+            const char *f = strchr(s, ']');
+            if (f) {
+                s = f + 1;
+                continue;
+            }
+        }
         if (!strncmp(s, "&nbsp;", 6)) {
             o[k++] = ' ';
             s += 6;
@@ -231,21 +239,65 @@ static void limpiar(const char *s, char *o, size_t cap)
     o[n] = 0;
 }
 
-static json_object *consulta(const char *campo_e, const char *patron, char *err, size_t cap)
+/* Para comparar: limpio y con katakana pasado a hiragana (カワイイ = かわいい). */
+static void normalizar(const char *s, char *o, size_t cap)
 {
-    char mazo_e[512], q[1400];
-    escapar(aj.mazo, mazo_e, sizeof mazo_e);
-    if (aj.alcance_mazo) snprintf(q, sizeof q, "\"deck:%s\" \"%s:%s\"", mazo_e, campo_e, patron);
-    else snprintf(q, sizeof q, "\"%s:%s\"", campo_e, patron);
+    char l[1024];
+    limpiar(s, l, sizeof l);
+    size_t k = 0;
+    for (const char *p = l; *p && k + 5 < cap;) {
+        int n;
+        uint32_t c = utf8_dec(p, &n);
+        if (n < 1) break;
+        p += n;
+        if (c >= 0x30A1 && c <= 0x30F6) c -= 0x60;
+        k += (size_t)utf8_enc(c, o + k);
+    }
+    o[k] = 0;
+}
+
+/* Lo mismo pero al revés, para pedirle a Anki la forma en katakana. */
+static void a_katakana(const char *s, char *o, size_t cap)
+{
+    size_t k = 0;
+    for (const char *p = s; *p && k + 5 < cap;) {
+        int n;
+        uint32_t c = utf8_dec(p, &n);
+        if (n < 1) break;
+        p += n;
+        if (c >= 0x3041 && c <= 0x3096) c += 0x60;
+        k += (size_t)utf8_enc(c, o + k);
+    }
+    o[k] = 0;
+}
+
+/* findNotes con (campo:v1 OR campo:v2 ...), cada valor envuelto en `envoltura` ("" o "*"). */
+static json_object *consulta(const char *campo_e, char (*vals)[1100], int nv, const char *env, char *err, size_t cap)
+{
+    char mazo_e[512], q[6000];
+    size_t k = 0;
+    if (aj.alcance_mazo) {
+        escapar(aj.mazo, mazo_e, sizeof mazo_e);
+        k += (size_t)snprintf(q, sizeof q, "\"deck:%s\" ", mazo_e);
+    }
+    k += (size_t)snprintf(q + k, sizeof q - k, "(");
+    for (int i = 0; i < nv && k < sizeof q; i++)
+        k += (size_t)snprintf(q + k, sizeof q - k, "%s\"%s:%s%s%s\"", i ? " OR " : "", campo_e, env, vals[i], env);
+    if (k < sizeof q) snprintf(q + k, sizeof q - k, ")");
     json_object *p = json_object_new_object();
     json_object_object_add(p, "query", json_object_new_string(q));
     return invocar("findNotes", p, err, cap);
 }
 
-/* Notas cuyo campo de palabra es el término, ignorando espacios y HTML alrededor. */
-static json_object *buscar_notas(const char *termino, char *err, size_t cap)
+/*
+ * Notas cuyo campo de palabra es el término o su lectura (en hiragana o katakana), ignorando
+ * espacios, HTML y furigana alrededor.
+ */
+static json_object *buscar_notas(const char *termino, const char *lectura, char *err, size_t cap)
 {
-    char campo_e[128], limpio[512], term_e[1100], patron[1200];
+    char campo_e[128], n_term[1024], n_lect[1024], tmp[1024];
+    char vals[3][1100];
+    int nv = 0;
     json_object *campos = campos_modelo(err, cap);
     if (!campos) return NULL;
     const char *campo = resolver(campos, aj.c_palabra);
@@ -254,17 +306,25 @@ static json_object *buscar_notas(const char *termino, char *err, size_t cap)
         return NULL;
     }
     escapar(campo, campo_e, sizeof campo_e);
-    limpiar(termino, limpio, sizeof limpio);
-    escapar(limpio, term_e, sizeof term_e);
+    normalizar(termino, n_term, sizeof n_term);
+    normalizar(lectura ? lectura : "", n_lect, sizeof n_lect);
+    limpiar(termino, tmp, sizeof tmp);
+    escapar(tmp, vals[nv++], sizeof vals[0]);
+    if (n_lect[0] && strcmp(n_lect, n_term)) {
+        escapar(n_lect, vals[nv++], sizeof vals[0]); /* lectura en hiragana */
+        a_katakana(n_lect, tmp, sizeof tmp);
+        escapar(tmp, vals[nv++], sizeof vals[0]); /* y en katakana */
+    } else if (strcmp(tmp, n_term)) {
+        escapar(n_term, vals[nv++], sizeof vals[0]); /* término en katakana: también en hiragana */
+    }
 
     /* 1) exacta: el caso normal, una sola consulta */
-    json_object *ids = consulta(campo_e, term_e, err, cap);
+    json_object *ids = consulta(campo_e, vals, nv, "", err, cap);
     if (!ids || (json_object_is_type(ids, json_type_array) && json_object_array_length(ids) > 0)) return ids;
     json_object_put(ids);
 
-    /* 2) el campo contiene el término: traer esas notas y comparar el campo limpio */
-    snprintf(patron, sizeof patron, "*%s*", term_e);
-    json_object *cand = consulta(campo_e, patron, err, cap);
+    /* 2) el campo contiene alguna forma: traer esas notas y comparar el campo normalizado */
+    json_object *cand = consulta(campo_e, vals, nv, "*", err, cap);
     if (!cand || !json_object_is_type(cand, json_type_array) || !json_object_array_length(cand)) return cand;
     if (json_object_array_length(cand) > 300) json_object_array_del_idx(cand, 300, json_object_array_length(cand) - 300);
     json_object *p = json_object_new_object();
@@ -278,25 +338,26 @@ static json_object *buscar_notas(const char *termino, char *err, size_t cap)
             !json_object_object_get_ex(f, "value", &v) || !json_object_object_get_ex(n, "noteId", &id))
             continue;
         char val[1024];
-        limpiar(json_object_get_string(v), val, sizeof val);
-        if (!strcmp(val, limpio)) json_object_array_add(out, json_object_get(id));
+        normalizar(json_object_get_string(v), val, sizeof val);
+        if (!strcmp(val, n_term) || (n_lect[0] && !strcmp(val, n_lect)))
+            json_object_array_add(out, json_object_get(id));
     }
     json_object_put(info);
     return out;
 }
 
-int anki_existe(const char *termino, char *err, size_t cap)
+int anki_existe(const char *termino, const char *lectura, char *err, size_t cap)
 {
-    json_object *ids = buscar_notas(termino, err, cap);
+    json_object *ids = buscar_notas(termino, lectura, err, cap);
     if (!ids) return -1;
     int r = json_object_is_type(ids, json_type_array) && json_object_array_length(ids) > 0;
     json_object_put(ids);
     return r;
 }
 
-int anki_ver(const char *termino, char *err, size_t cap)
+int anki_ver(const char *termino, const char *lectura, char *err, size_t cap)
 {
-    json_object *ids = buscar_notas(termino, err, cap);
+    json_object *ids = buscar_notas(termino, lectura, err, cap);
     if (!ids) return -1;
     if (!json_object_is_type(ids, json_type_array) || !json_object_array_length(ids)) {
         json_object_put(ids);

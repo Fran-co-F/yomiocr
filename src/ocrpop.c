@@ -548,7 +548,7 @@ static void fijar(void)
         size_t k = 0;
         for (int i = 0; i < nres && i < 64; i++) {
             const char *term = dic_entrada(&dic, res[i].entrada).termino;
-            int r = anki_existe(term, anki_msg, sizeof anki_msg);
+            int r = anki_existe(term, dic_entrada(&dic, res[i].entrada).lectura, anki_msg, sizeof anki_msg);
             if (r < 0) { /* Anki cerrado o mal configurado: avisar una vez y no insistir con el resto */
                 fprintf(stderr, "Anki: %s\n", anki_msg);
                 break;
@@ -707,11 +707,13 @@ static void p_button(Sup *s, uint32_t b, int apretado)
     if (e == A_ENVIANDO) return;
     anki_msg_info = 0; /* lo que salga de este clic es error, salvo el "ya la tenés" */
     if (e == A_EXISTE || e == A_AGREGADA) {
-        if (anki_ver(dic_entrada(&dic, res[ent].entrada).termino, anki_msg, sizeof anki_msg) == 0) anki_msg[0] = 0;
+        if (anki_ver(dic_entrada(&dic, res[ent].entrada).termino, dic_entrada(&dic, res[ent].entrada).lectura, anki_msg,
+                     sizeof anki_msg) == 0)
+            anki_msg[0] = 0;
     } else {
         /* Antes de agregar, ¿ya la tenés? (salvo que se permitan repetidas) */
         const char *term = dic_entrada(&dic, res[ent].entrada).termino;
-        int r = aj.duplicados ? 0 : anki_existe(term, anki_msg, sizeof anki_msg);
+        int r = aj.duplicados ? 0 : anki_existe(term, dic_entrada(&dic, res[ent].entrada).lectura, anki_msg, sizeof anki_msg);
         if (r < 0) {
             anki_estado[ent] = A_ERROR;
             fprintf(stderr, "Anki: %s\n", anki_msg);

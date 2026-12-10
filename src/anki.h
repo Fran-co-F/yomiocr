@@ -16,12 +16,13 @@ typedef struct {
     const Imagen *parrafo;        /* recorte de la línea (o NULL) */
 } NotaAnki;
 
-/* 1 si ya hay una nota con ese término (en el mazo, según anki_duplicate_scope), 0 si no, -1 si error. */
-int anki_existe(const char *termino, char *err, size_t cap_err); /* -1: el motivo queda en err */
+/* 1 si ya hay una nota cuyo campo de palabra es el término o su lectura (hiragana o katakana, sin
+ * importar espacios/HTML/furigana alrededor), 0 si no, -1 si error. lectura puede ser NULL. */
+int anki_existe(const char *termino, const char *lectura, char *err, size_t cap_err); /* -1: el motivo queda en err */
 /* Agrega la nota. Devuelve el id (>0) o -1 dejando el motivo en err. */
 long long anki_agregar(const NotaAnki *n, char *err, size_t cap_err);
 /* Abre el navegador de Anki en las notas de ese término (lo que hace "✓ Anki" en meikipop). */
-int anki_ver(const char *termino, char *err, size_t cap_err);
+int anki_ver(const char *termino, const char *lectura, char *err, size_t cap_err);
 /* Prueba la conexión y que el tipo de nota tenga los campos configurados; deja el resultado en msg. */
 int anki_probar(char *msg, size_t cap);
 /* deckNames, modelNames o modelFieldNames (con modelo): hasta max nombres en out. -1 si error. */
