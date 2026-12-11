@@ -16,6 +16,7 @@ typedef struct {
     char tema[16];            /* yomiocr, sistema (noctalia) o propio (ver tema.h) */
     int opacidad;             /* del fondo del popup, en % */
     int blur;                 /* pedirle al compositor que difumine lo que queda detrás */
+    int copiar_oracion;       /* al soltar Shift, la oración (todo el párrafo) va al portapapeles */
     char color_fondo[16], color_texto[16], color_acento[16]; /* tema propio: "#rrggbb" */
     /* Anki */
     int anki;

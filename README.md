@@ -31,7 +31,7 @@ definición al lado de la palabra; al soltar Shift el popup queda fijo y podés 
   poné `libonnxruntime.so.1` (de las [releases oficiales](https://github.com/microsoft/onnxruntime/releases)
   o de un venv de Python con `onnxruntime`) en `third_party/onnxruntime/lib/`.
 - Una fuente con japonés (por ejemplo Noto Sans CJK).
-- Opcional: `wl-clipboard` (Ctrl+V en los campos de la configuración), `grim` (respaldo si el
+- Opcional: `wl-clipboard` (Ctrl+V en los campos de la configuración y copiar la oración), `grim` (respaldo si el
   compositor no ofrece `wlr-screencopy`), Anki con
   [AnkiConnect](https://ankiweb.net/shared/info/2055492159).
 
@@ -100,6 +100,9 @@ Y que arranque con la sesión (`yomiocr` queda en la bandeja del sistema).
   la paleta en `~/.config/yomiocr/noctalia.ini` con cada cambio de tema y yomiocr la toma sola.
 - **Opacidad y blur**: con opacidad menor a 100 % el popup le pide blur al compositor por
   `ext-background-effect-v1` (no hacen falta reglas en Hyprland).
+- **Copiar la oración al soltar Shift**: al fijar el popup, la oración bajo el mouse va al
+  portapapeles (con `wl-copy`). Si sigue en el renglón de abajo o empezó en el de arriba, se suman
+  hasta un 。！？」 o hasta un renglón que empieza con 「『（【.
 
 ## Cómo está hecho
 

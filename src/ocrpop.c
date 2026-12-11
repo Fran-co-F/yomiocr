@@ -906,6 +906,125 @@ static void recortar_oracion(int ini, int fin, int *desde, int *hasta)
     *hasta = offs[b];
 }
 
+/* ---------- la oración al portapapeles ---------- */
+
+/* ¿El renglón termina una oración? (。！？」』 al final, sin contar espacios) */
+static int cierra_oracion(const Linea *l)
+{
+    for (int k = l->ncar - 1; k >= 0; k--) {
+        uint32_t c = l->car[k].cp;
+        if (c == ' ' || c == 0x3000) continue;
+        return c == 0x3002 || c == 0xFF01 || c == 0xFF1F || c == '!' || c == '?' || c == 0x300D || c == 0x300F ||
+               c == 0xFE42 || c == 0xFE44; /* 」』 verticales */
+    }
+    return 0;
+}
+
+/* ¿El renglón empieza otra oración? (「『（【 al principio: diálogo nuevo) */
+static int abre_oracion(const Linea *l)
+{
+    for (int k = 0; k < l->ncar; k++) {
+        uint32_t c = l->car[k].cp;
+        if (c == ' ' || c == 0x3000) continue;
+        return c == 0x300C || c == 0x300E || c == 0xFF08 || c == 0x3010 || c == 0xFE41 || c == 0xFE43;
+    }
+    return 0;
+}
+
+/* El renglón que sigue a a en el mismo párrafo (abajo en horizontal, a la izquierda en vertical),
+ * o -1. Tiene que estar cerca y alineado con a. */
+static int renglon_siguiente(int a)
+{
+    const Linea *la = &lineas[a];
+    int mejor = -1, dist_mejor = 1 << 30;
+    for (int i = 0; i < nlineas; i++) {
+        const Linea *b = &lineas[i];
+        if (i == a || b->vertical != la->vertical) continue;
+        int dist, grosor, solapa;
+        if (!la->vertical) {
+            grosor = la->y1 - la->y0;
+            dist = b->y0 - la->y1;
+            solapa = b->x0 < la->x1 && la->x0 < b->x1;
+        } else {
+            grosor = la->x1 - la->x0;
+            dist = la->x0 - b->x1;
+            solapa = b->y0 < la->y1 && la->y0 < b->y1;
+        }
+        if (solapa && dist > -grosor / 2 && dist < grosor && dist < dist_mejor) {
+            mejor = i;
+            dist_mejor = dist;
+        }
+    }
+    return mejor;
+}
+
+static int renglon_anterior(int a)
+{
+    for (int i = 0; i < nlineas; i++)
+        if (i != a && renglon_siguiente(i) == a) return i;
+    return -1;
+}
+
+/* Texto de un renglón (reconociéndolo si hace falta) agregado a o. */
+static void texto_renglon(int i, char *o, size_t cap, size_t *n)
+{
+    Linea *l = &lineas[i];
+    if (!l->reconocida) ocr_reconocer(ocr, &captura, l);
+    for (int k = 0; k < l->ncar && *n + 5 < cap; k++) *n += (size_t)utf8_enc(l->car[k].cp, o + *n);
+    o[*n] = 0;
+}
+
+/* Copia al portapapeles la oración del renglón bajo el mouse: si sigue en el renglón de abajo (no
+ * termina en 。！？」 y el otro no empieza con 「『（【) o empezó en el de arriba, los suma. Con wl-copy, que se
+ * queda sirviendo el portapapeles en segundo plano. */
+static void copiar_oracion(void)
+{
+    if (hit_linea < 0 || !ocr) return;
+    int ini = hit_linea, fin = hit_linea;
+    for (int k = 0, p; k < 6 && !abre_oracion(&lineas[ini]) && (p = renglon_anterior(ini)) >= 0; k++) {
+        if (!lineas[p].reconocida) ocr_reconocer(ocr, &captura, &lineas[p]);
+        if (cierra_oracion(&lineas[p])) break;
+        ini = p;
+    }
+    for (int k = 0, s; k < 6 && !cierra_oracion(&lineas[fin]) && (s = renglon_siguiente(fin)) >= 0; k++) {
+        if (!lineas[s].reconocida) ocr_reconocer(ocr, &captura, &lineas[s]);
+        if (abre_oracion(&lineas[s])) break;
+        fin = s;
+    }
+    char t[4096];
+    size_t n = 0;
+    t[0] = 0;
+    for (int i = ini, k = 0; i >= 0 && k < 13; i = renglon_siguiente(i), k++) {
+        texto_renglon(i, t, sizeof t, &n);
+        if (i == fin) break;
+    }
+    if (!n) return;
+    int fd[2];
+    if (pipe(fd)) return;
+    pid_t pid = fork();
+    if (pid == 0) {
+        dup2(fd[0], 0);
+        close(fd[0]);
+        close(fd[1]);
+        execlp("wl-copy", "wl-copy", (char *)NULL);
+        _exit(127);
+    }
+    close(fd[0]);
+    if (pid > 0) {
+        ssize_t w = write(fd[1], t, n); /* entra en el buffer del pipe: no se traba */
+        (void)w;
+    }
+    close(fd[1]);
+    int st = 0;
+    if (pid > 0)
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
+        } /* wl-copy se va a segundo plano enseguida */
+    if (pid < 0 || !WIFEXITED(st) || WEXITSTATUS(st))
+        fprintf(stderr, "portapapeles: no pude correr wl-copy (¿está instalado wl-clipboard?)\n");
+    else if (cfg.verbose)
+        fprintf(stderr, "portapapeles: %s\n", t);
+}
+
 /* Al soltar Shift: el popup queda fijo y se le pregunta a Anki cuáles de las palabras ya tenés
  * (mientras Shift está apretado no: ahí el popup cambia con cada carácter). */
 static void fijar(void)
@@ -920,6 +1039,7 @@ static void fijar(void)
     for (int i = 0; i < MAX_GRUPOS; i++) anki_estado[i] = A_NUEVA;
     mostrar(NULL);
     wl_display_flush(wl_dpy());
+    if (aj.copiar_oracion) copiar_oracion();
     if (anki_on) {
         char ya[400] = "";
         size_t k = 0;
