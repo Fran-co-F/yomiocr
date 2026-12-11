@@ -115,6 +115,9 @@ static Grupo grupos[MAX_GRUPOS];
 static int ngrupos;
 /* Desplazamiento del contenido en píxeles lógicos (la rueda mueve el texto, no salta de palabra). */
 static float desp;
+/* Tope de alto (px lógicos) por el lugar que hay en el monitor: en pantallas chicas el popup
+ * no tapa el renglón ni se sale de la pantalla, y lo que no entra se ve con la rueda. */
+static int alto_tope;
 static float recorte_y;    /* arriba de esto (en px del buffer) no se dibuja contenido: el aviso de Anki */
 static int glifos_fijos;   /* los glifos [0, glifos_fijos) son el aviso: van sin desplazar ni recortar */
 static Entrada entrada_de(int i) { return dic_entrada(&dics[res[i].dic], res[i].entrada); }
@@ -422,7 +425,7 @@ static int componer_una_vez(float *sobra)
     *sobra = 0;
     double e = popup.escala > 0 ? popup.escala : mon.escala;
     float E = (float)e, pad = POP_PAD * E, y = POP_MARGEN_TOP * E, w = (float)aj.ancho * E - 2 * pad, a;
-    float limite = (float)aj.alto_max * E;
+    float limite = (float)(alto_tope > 0 && alto_tope < aj.alto_max ? alto_tope : aj.alto_max) * E;
     int pt = (int)lround(aj.px_titulo * e), pl = (int)lround((aj.px_glosa - 1) * e), pg = (int)lround(aj.px_glosa * e);
     glifos.n = 0;
     nbotones = 0;
@@ -606,10 +609,12 @@ static void mostrar(const Car *c)
         popup_vivo = 1;
     }
     sup_input(&popup, estado == FIJO);
-    int alto = componer_popup();
+    int alto;
     if (c) {
         int x0 = (int)((c->x0 + cap_ox) / e), x1 = (int)((c->x1 + cap_ox) / e), y0 = (int)((c->y0 + cap_oy) / e),
             y1 = (int)((c->y1 + cap_oy) / e);
+        alto_tope = mh - 8; /* nunca más alto que el monitor */
+        alto = componer_popup();
         if (hit_linea >= 0 && lineas[hit_linea].vertical) {
             popup_x = x1 + 8; /* a la derecha de la columna; si no entra, a la izquierda */
             if (popup_x + aj.ancho > mw - 4) popup_x = x0 - 8 - aj.ancho;
@@ -621,10 +626,22 @@ static void mostrar(const Car *c)
             popup_x = x0 - 16;
             if (popup_x + aj.ancho > mw - 4) popup_x = mw - 4 - aj.ancho;
             if (popup_x < 4) popup_x = 4;
-            popup_y = y1 + 8; /* abajo del renglón; si no entra, arriba */
-            if (popup_y + alto > mh - 4) popup_y = y0 - 8 - alto;
+            /* abajo del renglón; si no entra, arriba; si no entra en ninguno, del lado con más lugar y
+             * más bajo (con rueda), salvo que quede ridículo: ahí tapa el renglón como antes */
+            int abajo = mh - 4 - (y1 + 8), arriba = y0 - 8 - 4;
+            if (alto <= abajo) popup_y = y1 + 8;
+            else if (alto <= arriba) popup_y = y0 - 8 - alto;
+            else if ((abajo > arriba ? abajo : arriba) >= 120) {
+                alto_tope = abajo > arriba ? abajo : arriba;
+                alto = componer_popup();
+                popup_y = abajo > arriba ? y1 + 8 : y0 - 8 - alto;
+            } else {
+                popup_y = mh - 4 - alto;
+            }
             if (popup_y < 4) popup_y = 4;
         }
+    } else {
+        alto = componer_popup();
     }
     sup_popup(&popup, &mon, popup_x, popup_y, aj.ancho, alto);
 }
