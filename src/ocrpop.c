@@ -8,47 +8,36 @@
  *                      "✓ Anki" abre las que ya tenés; la rueda pasa entradas. Se cierra al salir
  *                      del popup o al alejar el mouse.
  *
- * Un solo hilo: poll() sobre el socket de Wayland, los teclados (evdev) y un timer de 60 Hz que
- * solo corre mientras hay algo que seguir. En reposo no consume CPU, y tras unos minutos sin
+ * Un solo hilo: plat_esperar() (en Linux, poll sobre Wayland, evdev y timers) y un timer de 60 Hz
+ * que solo corre mientras hay algo que seguir. En reposo no consume CPU, y tras unos minutos sin
  * Shift descarga los modelos de OCR (vuelven a cargarse, ~0.3 s, al próximo Shift).
  *
  *   yomiocr -c      -> la ventana de configuración.
  */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <signal.h>
-#include <sys/file.h>
-#include <sys/stat.h>
-#include <sys/wait.h>
 #include <getopt.h>
-#include <glob.h>
 #include <libgen.h>
 #include <limits.h>
-#include <linux/input-event-codes.h>
 #include <math.h>
-#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/timerfd.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "ajustes.h"
 #include "anki.h"
-#include "tray.h"
 #include "buscar.h"
-#include "captura.h"
-#include "tema.h"
-#include "hypr.h"
-#include "ocr.h"
 #include "diccionarios.h"
+#include "ocr.h"
+#include "plat.h"
 #include "popup_ui.h"
-#include "tecla.h"
+#include "tema.h"
 #include "texto.h"
 #include "utf8.h"
-#include "wl.h"
 
 /* ---------- aspecto ---------- */
 
@@ -160,22 +149,13 @@ typedef struct { float x, y, w, h; int entrada; } Boton;
 static Boton botones[16];
 static int nbotones;
 
-static int timer_fd, descarga_fd, prueba;
-static int shift_atajo; /* estado que manda Hyprland por el atajo global */
-static void atajo(int apretado) { shift_atajo = apretado; }
+static int prueba;
+enum { T_SEGUIR, T_DESCARGA }; /* timers */
 
-static double ms(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6;
-}
+static double ms(void) { return plat_ms(); }
 
-static void timer(int activo)
-{
-    struct itimerspec it = {{0, activo ? 16000000 : 0}, {0, activo ? 16000000 : 0}};
-    timerfd_settime(timer_fd, 0, &it, NULL);
-}
+/* El de 60 Hz que sigue al mouse mientras hay popup o Shift. */
+static void timer(int activo) { plat_timer(T_SEGUIR, activo ? 16 : 0, activo ? 16 : 0); }
 
 /* ---------- modelos bajo demanda ---------- */
 
@@ -191,8 +171,7 @@ static int asegurar_ocr(void)
 /* Reprograma la descarga: aj.descargar_min después del último uso (0 = nunca). */
 static void programar_descarga(void)
 {
-    struct itimerspec it = {{0, 0}, {aj.descargar_min * 60, 0}};
-    timerfd_settime(descarga_fd, 0, &it, NULL);
+    plat_timer(T_DESCARGA, aj.descargar_min * 60000, 0);
 }
 
 static void descargar_ocr(void)
@@ -624,8 +603,6 @@ static void mostrar(const Car *c)
     if (!popup_vivo) {
         popup.pintar = pintar;
         popup.refrescar = refrescar;
-        sup_crear(&popup, wl_salida(mon.nombre), ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT,
-                  aj.ancho, 10, e);
         popup_vivo = 1;
     }
     sup_input(&popup, estado == FIJO);
@@ -649,13 +626,7 @@ static void mostrar(const Car *c)
             if (popup_y < 4) popup_y = 4;
         }
     }
-    zwlr_layer_surface_v1_set_margin(popup.ls, popup_y, 0, 0, popup_x);
-    if (!popup.configurado || alto != popup.h) {
-        zwlr_layer_surface_v1_set_size(popup.ls, (uint32_t)aj.ancho, (uint32_t)alto);
-        wl_surface_commit(popup.wl); /* el configure que vuelve dispara refrescar() */
-    } else {
-        sup_pintar(&popup);
-    }
+    sup_popup(&popup, &mon, popup_x, popup_y, aj.ancho, alto);
 }
 
 /* ---------- escaneo ---------- */
@@ -707,10 +678,10 @@ static void elegir_zona(int lx, int ly, int *zx, int *zy, int *zw, int *zh)
 static void escanear(void)
 {
     ocultar();
-    wl_display_roundtrip(wl_dpy()); /* que el popup viejo ya no esté en pantalla al capturar */
+    plat_sincronizar(); /* que el popup viejo ya no esté en pantalla al capturar */
     int cx, cy;
-    if (hypr_cursor(&cx, &cy) || hypr_monitor_en(cx, cy, &mon)) {
-        fprintf(stderr, "Hyprland IPC no responde\n");
+    if (plat_cursor(&cx, &cy) || plat_monitor_en(cx, cy, &mon)) {
+        fprintf(stderr, "no pude leer el mouse ni el monitor\n");
         return;
     }
     if (asegurar_ocr()) return;
@@ -999,30 +970,7 @@ static void copiar_oracion(void)
         if (i == fin) break;
     }
     if (!n) return;
-    int fd[2];
-    if (pipe(fd)) return;
-    pid_t pid = fork();
-    if (pid == 0) {
-        dup2(fd[0], 0);
-        close(fd[0]);
-        close(fd[1]);
-        execlp("wl-copy", "wl-copy", (char *)NULL);
-        _exit(127);
-    }
-    close(fd[0]);
-    if (pid > 0) {
-        ssize_t w = write(fd[1], t, n); /* entra en el buffer del pipe: no se traba */
-        (void)w;
-    }
-    close(fd[1]);
-    int st = 0;
-    if (pid > 0)
-        while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {
-        } /* wl-copy se va a segundo plano enseguida */
-    if (pid < 0 || !WIFEXITED(st) || WEXITSTATUS(st))
-        fprintf(stderr, "portapapeles: no pude correr wl-copy (¿está instalado wl-clipboard?)\n");
-    else if (cfg.verbose)
-        fprintf(stderr, "portapapeles: %s\n", t);
+    if (!plat_copiar(t) && cfg.verbose) fprintf(stderr, "portapapeles: %s\n", t);
 }
 
 /* Al soltar Shift: el popup queda fijo y se le pregunta a Anki cuáles de las palabras ya tenés
@@ -1038,7 +986,7 @@ static void fijar(void)
      * «＋ Anki» se vuelve a preguntar si existe antes de agregar. */
     for (int i = 0; i < MAX_GRUPOS; i++) anki_estado[i] = A_NUEVA;
     mostrar(NULL);
-    wl_display_flush(wl_dpy());
+    plat_vaciar();
     if (aj.copiar_oracion) copiar_oracion();
     if (anki_on) {
         char ya[400] = "";
@@ -1306,7 +1254,7 @@ static int boton_en(Sup *s, double x, double y)
 static void actualizar_encima(Sup *s)
 {
     int e = boton_en(s, ptr_x, ptr_y);
-    wl_cursor(e >= 0 ? 1 : 0); /* mano sobre los botones */
+    plat_cursor_forma(e >= 0 ? 1 : 0); /* mano sobre los botones */
     if (e != encima) {
         encima = e;
         sup_pintar(s);
@@ -1337,7 +1285,7 @@ static void p_motion(Sup *s, double x, double y)
 }
 static void p_button(Sup *s, uint32_t b, int apretado)
 {
-    if (!apretado || b != BTN_LEFT) return;
+    if (!apretado || b != BOTON_IZQ) return;
     int i = boton_en(s, ptr_x, ptr_y);
     if (i < 0) return;
     int ent = botones[i].entrada, e = anki_estado[ent];
@@ -1360,7 +1308,7 @@ static void p_button(Sup *s, uint32_t b, int apretado)
         } else {
             anki_estado[ent] = A_ENVIANDO; /* que se vea que algo pasa: subir la imagen tarda */
             mostrar(NULL);
-            wl_display_flush(wl_dpy());
+            plat_vaciar();
             agregar_a_anki(ent);
         }
     }
@@ -1379,26 +1327,16 @@ static void p_axis(Sup *s, double v)
         actualizar_encima(s);
     }
 }
-static const WlPuntero puntero = {p_enter, p_leave, p_motion, p_button, p_axis, NULL};
+static const PlatEntrada puntero = {p_enter, p_leave, p_motion, p_button, p_axis, NULL};
 
 /* ---------- bandeja ---------- */
 
-static int pausado;
-static volatile sig_atomic_t salir;
+static int pausado, salir;
 
 static void abrir_config(void)
 {
-    /* Doble fork: el nieto queda huérfano y lo adopta init, así no hay zombis ni SIGCHLD que
-     * molesten al waitpid de grim. */
-    pid_t p = fork();
-    if (p == 0) {
-        if (fork() == 0) {
-            execl("/proc/self/exe", "yomiocr", "-c", "-f", cfg.fuente, (char *)NULL);
-            _exit(127);
-        }
-        _exit(0);
-    }
-    if (p > 0) waitpid(p, NULL, 0);
+    const char *argv[] = {plat_ejecutable(), "-c", "-f", cfg.fuente, NULL};
+    plat_lanzar(argv);
 }
 
 static void accion_tray(int que)
@@ -1417,41 +1355,30 @@ static void accion_tray(int que)
     }
 }
 
-static void senal(int s) { (void)s; salir = 1; }
-
 /* ---------- archivos ---------- */
 
 /* Busca datos en ~/.local/share/yomiocr, al lado del ejecutable (data/) y en /usr/share/yomiocr. */
 /* Los modelos: los de meikipop (caché de huggingface) o los bajados con «make modelos». */
 static int modelo(const char *repo, const char *archivo, char *o, size_t cap)
 {
-    const char *home = getenv("HOME");
-    char p[PATH_MAX];
-    snprintf(p, sizeof p, "%s/.cache/huggingface/hub/models--rtr46--%s/snapshots/*/%s", home ? home : ".", repo,
-             archivo);
-    glob_t g;
-    int ok = glob(p, 0, NULL, &g) == 0 && g.gl_pathc > 0;
-    if (ok) snprintf(o, cap, "%s", g.gl_pathv[0]);
-    globfree(&g);
-    if (ok) return 0;
+    /* .../models--rtr46--<repo>/snapshots/<cualquiera>/<archivo> */
+    char snaps[PATH_MAX];
+    snprintf(snaps, sizeof snaps, "%s/.cache/huggingface/hub/models--rtr46--%s/snapshots", plat_home(), repo);
+    DIR *d = opendir(snaps);
+    if (d) {
+        struct dirent *e;
+        int ok = 0;
+        while (!ok && (e = readdir(d))) {
+            if (e->d_name[0] == '.') continue;
+            snprintf(o, cap, "%.2000s/%.200s/%.200s", snaps, e->d_name, archivo);
+            ok = !access(o, R_OK);
+        }
+        closedir(d);
+        if (ok) return 0;
+    }
     char rel[256];
     snprintf(rel, sizeof rel, "modelos/%s", archivo);
     return datos_ruta(rel, o, cap);
-}
-
-/* Una sola instancia: dos registrarían el mismo atajo y Hyprland cerraría la segunda. */
-static int una_instancia(const char *nombre)
-{
-    char r[PATH_MAX];
-    const char *rt = getenv("XDG_RUNTIME_DIR");
-    snprintf(r, sizeof r, "%s/%s.lock", rt && rt[0] ? rt : "/tmp", nombre);
-    int fd = open(r, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    if (fd < 0) return -1;
-    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-        close(fd);
-        return -1;
-    }
-    return 0; /* el fd queda abierto: el lock dura mientras viva el proceso */
 }
 
 /* ---------- main ---------- */
@@ -1515,10 +1442,10 @@ int main(int argc, char **argv)
         }
     }
     if (config) {
-        if (una_instancia("yomiocr-config")) return 0; /* ya está abierta */
+        if (plat_una_instancia("yomiocr-config")) return 0; /* ya está abierta */
         return ajustes_ventana(cfg.fuente);
     }
-    if (!prueba_arg && una_instancia("yomiocr")) {
+    if (!prueba_arg && plat_una_instancia("yomiocr")) {
         fprintf(stderr, "ya hay un yomiocr corriendo\n");
         return 1;
     }
@@ -1534,19 +1461,11 @@ int main(int argc, char **argv)
     }
     cargar_diccionarios();
     if ((dic_fijo && !ndics) || !(dc = deconj_cargar(ruta_reglas)) || !(fuente = fuente_abrir(cfg.fuente)) ||
-        wl_iniciar(&puntero))
+        plat_iniciar(&puntero))
         return 1;
     tema_cargar();
     anki_on = aj.anki;
 
-    struct sigaction sa = {.sa_handler = senal};
-    sigaction(SIGINT, &sa, NULL);
-    sigaction(SIGTERM, &sa, NULL);
-    signal(SIGPIPE, SIG_IGN); /* AnkiConnect puede cortar a mitad de un envío: que write() falle, no morir */
-
-    enum { F_WL, F_TIMER, F_DESCARGA, F_TRAY, F_TECLAS };
-    struct pollfd fds[F_TECLAS + 16];
-    int fdt[16], nteclados = 0;
     if (prueba_arg) { /* imagen como captura + mouse fijo: todo el camino salvo grim/IPC/evdev */
         char ruta[PATH_MAX];
         int px, py;
@@ -1562,75 +1481,25 @@ int main(int argc, char **argv)
         nlineas = ocr_detectar(ocr, &captura, lineas, 64);
         fprintf(stderr, "prueba: detección %.0f ms, %d líneas\n", ms() - t, nlineas);
         seguir_mouse(px, py);
-        wl_display_roundtrip(wl_dpy());
+        plat_sincronizar();
         if (popup_vivo) fijar();
-    } else {
-        /* Atajo propio: en keybinds.lua,
-         *   hl.bind("Shift_L", hl.dsp.global("yomiocr:buscar"), { non_consuming = true, ignore_mods = true })
-         * evdev queda de respaldo, si algún teclado se puede leer. */
-        int hay_atajo = wl_atajo("yomiocr", "buscar", "yomiocr: mantener para buscar", atajo) == 0;
-        nteclados = tecla_abrir(fdt, 16);
-        if (!hay_atajo && !nteclados) {
-            fprintf(stderr, "no tengo cómo leer Shift: ni atajo global de Hyprland ni evdev\n");
-            return 1;
-        }
-        if (cfg.verbose) fprintf(stderr, "Shift por: %s%s\n", hay_atajo ? "atajo global " : "", nteclados ? "evdev" : "");
+    } else if (plat_shift_iniciar(cfg.verbose)) {
+        return 1;
     }
     int hay_tray = !prueba && tray_iniciar(fuente, accion_tray) == 0;
     fprintf(stderr, "listo: mantené Shift sobre texto japonés%s%s\n", anki_on ? " (Anki habilitado)" : "",
             prueba || hay_tray ? "" : " (sin bandeja)");
 
-    timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
-    descarga_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
-    if (timer_fd < 0 || descarga_fd < 0) {
-        perror("timerfd_create");
-        return 1;
-    }
-    fds[F_WL] = (struct pollfd){wl_display_get_fd(wl_dpy()), POLLIN, 0};
-    fds[F_TIMER] = (struct pollfd){timer_fd, POLLIN, 0};
-    fds[F_DESCARGA] = (struct pollfd){descarga_fd, POLLIN, 0};
-    fds[F_TRAY] = (struct pollfd){tray_fd(), 0, 0}; /* fd < 0: poll lo ignora */
-    for (int i = 0; i < nteclados; i++) fds[F_TECLAS + i] = (struct pollfd){fdt[i], POLLIN, 0};
-
-    struct wl_display *d = wl_dpy();
     int antes = 0, codigo = 0;
     while (!salir) {
-        while (wl_display_prepare_read(d) != 0) wl_display_dispatch_pending(d);
-        wl_display_flush(d);
-        fds[F_TRAY].events = tray_eventos();
-        if (poll(fds, (nfds_t)(F_TECLAS + nteclados), -1) < 0) {
-            wl_display_cancel_read(d);
-            if (errno == EINTR) continue; /* Ctrl+C: el bucle mira `salir` */
-            break;
-        }
-        if (fds[F_WL].revents & POLLIN) {
-            if (wl_display_read_events(d) < 0) {
-                codigo = 1;
-                break;
-            }
-        } else {
-            wl_display_cancel_read(d);
-        }
-        if (wl_display_dispatch_pending(d) < 0 || (fds[F_WL].revents & (POLLERR | POLLHUP))) {
+        int r = plat_esperar(-1);
+        if (r < 0) {
             codigo = 1;
             break;
         }
-        if (fds[F_TRAY].revents) tray_procesar();
-
-        for (int i = 0; i < nteclados; i++) {
-            struct pollfd *f = &fds[F_TECLAS + i];
-            if (f->revents & POLLIN) tecla_leer(f->fd);
-            if (f->revents & (POLLERR | POLLHUP | POLLNVAL)) { /* teclado desenchufado */
-                close(f->fd);
-                f->fd = -1;
-                tecla_soltar();
-            }
-        }
-        if (fds[F_DESCARGA].revents & POLLIN) {
-            uint64_t n;
-            if (read(descarga_fd, &n, sizeof n) > 0) descargar_ocr();
-        }
-        int ahora = !pausado && (tecla_shift() || shift_atajo);
+        if (r & PLAT_SALIR) break;
+        if (r & (1 << T_DESCARGA)) descargar_ocr();
+        int ahora = !pausado && plat_shift();
         if (ahora && !antes) { /* Shift apretado: nueva captura */
             /* "|" a propósito (sin cortocircuito): tema_cargar() siempre corre para releer noctalia */
             if ((ajustes_cargar() | tema_cargar()) && popup_vivo) ocultar();
@@ -1654,12 +1523,10 @@ int main(int argc, char **argv)
         }
         antes = ahora;
 
-        if (fds[F_TIMER].revents & POLLIN) {
-            uint64_t n;
-            if (read(timer_fd, &n, sizeof n) < 0 || prueba) continue;
+        if ((r & (1 << T_SEGUIR)) && !prueba) {
             int cx, cy;
-            if (estado == ESCANEANDO && !hypr_cursor(&cx, &cy)) seguir_mouse(cx, cy);
-            else if (estado == FIJO && !popup_dentro && !hypr_cursor(&cx, &cy) && lejos_del_popup(cx, cy)) {
+            if (estado == ESCANEANDO && !plat_cursor(&cx, &cy)) seguir_mouse(cx, cy);
+            else if (estado == FIJO && !popup_dentro && !plat_cursor(&cx, &cy) && lejos_del_popup(cx, cy)) {
                 ocultar();
                 estado = INACTIVO;
                 timer(0);
@@ -1674,6 +1541,6 @@ int main(int argc, char **argv)
     for (int i = 0; i < nfreqs; i++) dic_cerrar(&freqs[i]);
     imagen_liberar(&captura);
     imagen_liberar(&pantalla);
-    if (codigo) wl_explicar_error();
+    if (codigo) plat_explicar_error();
     return codigo;
 }

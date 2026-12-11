@@ -113,20 +113,22 @@ Hyprland), EGL + GLES2 con texto propio (HarfBuzz + FreeType en un atlas), y la 
 
 | Archivo | Qué hace |
 |---|---|
-| `src/ocrpop.c` | programa principal: estados (escaneando / fijo), zona, caché, hit test, popup, Anki, bucle con `poll` |
+| `src/plat.h` | todo lo que depende del sistema (ventanas, captura, mouse, Shift, bandeja, procesos, rutas); el resto es C portable |
+| `src/ocrpop.c` | programa principal: estados (escaneando / fijo), zona, caché, hit test, popup, Anki |
 | `src/ajustes.c` | `config.ini` y la ventana de configuración con vista previa |
-| `src/wl.c` | Wayland + EGL: superficies, escala fraccional, puntero, teclado, blur del compositor |
+| `src/linux/wl.c` | Wayland + EGL: superficies, escala fraccional, puntero, teclado, blur del compositor |
 | `src/anki.c` | cliente HTTP mínimo para AnkiConnect, JSON, JPEG, búsqueda de repetidas en un solo pedido |
 | `src/texto.c` | HarfBuzz, corte de líneas, atlas FreeType, shaders de texto y rectángulos (SDF) |
-| `src/tray.c` | bandeja del sistema por `sd-bus` |
+| `src/linux/tray.c` | bandeja del sistema por `sd-bus` |
 | `src/ocr.c` | onnxruntime: preproceso, detección, reconocimiento horizontal y vertical (puerto de meikiocr) |
-| `src/captura.c` | `wlr-screencopy` a memoria compartida; `grim` de respaldo |
+| `src/linux/captura.c` | `wlr-screencopy` a memoria compartida; `grim` de respaldo |
 | `src/tema.c` | colores a partir de una paleta con roles (Material / noctalia) |
 | `src/diccionarios.c` | la lista de diccionarios (orden, activos) compartida por el popup y la configuración |
-| `src/portal.c` | selector de archivos por `xdg-desktop-portal` (D-Bus), sin toolkit |
+| `src/linux/portal.c` | selector de archivos por `xdg-desktop-portal` (D-Bus), sin toolkit |
 | `src/deconj.c` | deconjugación (puerto de la de meikipop, mismo `deconjugator.json`) |
 | `src/buscar.c`, `src/dic.c` | coincidencia más larga sobre índices `.ydx` mapeados en memoria, en varios diccionarios |
-| `src/hypr.c`, `src/tecla.c` | IPC de Hyprland; Shift por evdev como respaldo |
+| `src/linux/hypr.c`, `src/linux/tecla.c` | IPC de Hyprland; Shift por evdev como respaldo |
+| `src/linux/plat.c`, `src/linux/archivos.c` | bucle de eventos (`poll`), timers, procesos, portapapeles, rutas XDG, `mmap` |
 | `tools/importar.py` | convierte diccionarios de Yomitan al índice `.ydx` |
 | `src/main.c` | `yomipop`, el primer prototipo: popup para líneas que llegan por stdin (`make yomipop`) |
 

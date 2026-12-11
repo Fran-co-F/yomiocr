@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "hypr.h"
+#include "plat.h"
 
 #include <json-c/json.h>
 #include <stdio.h>
@@ -54,7 +54,7 @@ static int entero(json_object *o, const char *k)
     return json_object_object_get_ex(o, k, &v) ? json_object_get_int(v) : 0;
 }
 
-int hypr_cursor(int *x, int *y)
+int plat_cursor(int *x, int *y)
 {
     char *r = pedir("j/cursorpos");
     json_object *o = r ? json_tokener_parse(r) : NULL;
@@ -66,7 +66,7 @@ int hypr_cursor(int *x, int *y)
     return 0;
 }
 
-int hypr_monitor_en(int x, int y, Monitor *m)
+int plat_monitor_en(int x, int y, Monitor *m)
 {
     char *r = pedir("j/monitors");
     json_object *arr = r ? json_tokener_parse(r) : NULL;

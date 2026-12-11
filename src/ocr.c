@@ -6,7 +6,11 @@
  */
 #include "ocr.h"
 
+#ifdef __GLIBC__
 #include <malloc.h>
+#else
+#define malloc_trim(x) ((void)0) /* solo glibc retiene la memoria liberada */
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

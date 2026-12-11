@@ -6,9 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 
 #include "ajustes.h"
+#include "plat.h"
 
 Tema tema;
 static char problema[300];
@@ -88,10 +88,8 @@ static void desde_paleta(const Paleta *p)
  * (~/.config/noctalia/yomiocr.toml): una línea «rol = #rrggbb» por color. */
 static const char *ruta_noctalia(void)
 {
-    static char r[512];
-    const char *x = getenv("XDG_CONFIG_HOME"), *h = getenv("HOME");
-    if (x && x[0]) snprintf(r, sizeof r, "%s/yomiocr/noctalia.ini", x);
-    else snprintf(r, sizeof r, "%s/.config/yomiocr/noctalia.ini", h ? h : ".");
+    static char r[200];
+    snprintf(r, sizeof r, "%.170s/yomiocr/noctalia.ini", plat_dir_config());
     return r;
 }
 
@@ -131,20 +129,20 @@ static int leer_noctalia(Paleta *p)
 int tema_cargar(void)
 {
     static Tema antes;
-    static struct timespec visto;
+    static long long visto;
     static Paleta noct;
     static int noct_ok;
     problema[0] = 0;
 
     if (!strcmp(aj.tema, "sistema")) {
-        struct stat st;
-        if (stat(ruta_noctalia(), &st)) {
+        long long mt = plat_mtime_ns(ruta_noctalia());
+        if (!mt) {
             snprintf(problema, sizeof problema, "noctalia todavía no escribió %s: cambiá el tema o el fondo una vez",
                      ruta_noctalia());
             noct_ok = 0;
-        } else if (st.st_mtim.tv_sec != visto.tv_sec || st.st_mtim.tv_nsec != visto.tv_nsec || !noct_ok) {
+        } else if (mt != visto || !noct_ok) {
             noct_ok = leer_noctalia(&noct) == 0;
-            visto = st.st_mtim;
+            visto = mt;
         }
     }
 

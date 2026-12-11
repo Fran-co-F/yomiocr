@@ -27,15 +27,17 @@ PROTOS  = wlr-layer-shell-unstable-v1 wlr-screencopy-unstable-v1 ext-background-
           cursor-shape-v1 tablet-unstable-v2
 PROTO_H = $(PROTOS:%=build/%-client-protocol.h)
 PROTO_O = $(PROTOS:%=build/%-protocol.o)
-OBJS    = ocrpop ajustes tema anki tray wl ocr imagen captura hypr tecla texto dic deconj buscar diccionarios portal
+# Portable (src/) y lo de Linux (src/linux/: Wayland, Hyprland, evdev, D-Bus). Ver src/plat.h.
+OBJS    = ocrpop ajustes tema anki ocr imagen texto dic deconj buscar diccionarios
+PLAT    = plat archivos wl captura hypr tecla tray portal
 
 all: yomiocr
 
-yomiocr: $(OBJS:%=build/%.o) $(PROTO_O)
+yomiocr: $(OBJS:%=build/%.o) $(PLAT:%=build/linux/%.o) $(PROTO_O)
 	$(CC) -o $@ $^ $(LDLIBS) $(ORT_LIBS)
 
 # el primer prototipo (barra con la línea que llega por stdin); no se instala
-yomipop: build/main.o build/texto.o build/dic.o build/deconj.o build/buscar.o $(PROTO_O)
+yomipop: build/main.o build/texto.o build/dic.o build/deconj.o build/buscar.o build/linux/archivos.o $(PROTO_O)
 	$(CC) -o $@ $^ $(LDLIBS)
 
 build/%-client-protocol.h: proto/%.xml | build
@@ -47,11 +49,15 @@ build/ocr.o: src/ocr.c src/ocr.h src/imagen.h | build
 	$(CC) $(CFLAGS) $(ORT_CFLAGS) -c -o $@ $<
 build/%.o: src/%.c src/*.h $(PROTO_H) | build
 	$(CC) $(CFLAGS) -c -o $@ $<
+build/linux/%.o: src/linux/%.c src/*.h src/linux/*.h $(PROTO_H) | build/linux
+	$(CC) $(CFLAGS) -Isrc/linux -c -o $@ $<
 build/%.o: build/%.c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 build:
 	mkdir -p build
+build/linux: | build
+	mkdir -p build/linux
 
 # Los modelos de OCR (los mismos que usa meikipop; si ya está meikipop no hace falta).
 HF = https://huggingface.co/rtr46
@@ -103,9 +109,9 @@ uninstall:
 clean:
 	rm -rf build yomipop yomiocr
 
-test: | build
+test: | build/linux
 	$(CC) -std=gnu11 -O1 -g -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address,undefined -fno-omit-frame-pointer \
-	  -Isrc tests/test_core.c src/tema.c src/anki.c src/deconj.c src/dic.c src/buscar.c src/diccionarios.c \
+	  -Isrc tests/test_core.c src/tema.c src/anki.c src/deconj.c src/dic.c src/buscar.c src/diccionarios.c src/linux/archivos.c \
 	  $(shell pkg-config --cflags --libs json-c) -ljpeg -lm -o build/test_core
 	./build/test_core
 

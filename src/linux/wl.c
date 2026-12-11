@@ -30,7 +30,7 @@ static struct wp_viewporter *viewporter;
 static EGLDisplay edpy;
 static EGLConfig ecfg;
 static EGLContext ectx;
-static const WlPuntero *cb;
+static const PlatEntrada *cb;
 static struct hyprland_global_shortcuts_manager_v1 *atajos;
 static struct xdg_wm_base *wm;
 static struct wp_cursor_shape_manager_v1 *formas;
@@ -76,6 +76,19 @@ struct wl_output *wl_salida(const char *nombre)
 
 /* ---------- superficies ---------- */
 
+struct SupPlat {
+    struct wl_surface *wl;
+    struct zwlr_layer_surface_v1 *ls; /* popup (layer-shell)... */
+    struct xdg_surface *xs;           /* ...o ventana normal (xdg-shell) */
+    struct xdg_toplevel *xt;
+    struct wp_viewport *vp;
+    struct wp_fractional_scale_v1 *fs;
+    struct wl_egl_window *ew;
+    EGLSurface es;
+    struct ext_background_effect_surface_v1 *be;
+    int blur_w, blur_h, blur_puesto; /* lo último que se le pidió al compositor */
+};
+
 /* Ajusta el buffer EGL al tamaño lógico × escala, y le dice al compositor (viewporter) que ese buffer
  * se muestra en w × h lógicos. Así a escala 1.25 se dibuja en resolución nativa, sin borroneo. */
 static void tamano_buffer(Sup *s)
@@ -83,17 +96,17 @@ static void tamano_buffer(Sup *s)
     int bw = (int)(s->w * s->escala + 0.5), bh = (int)(s->h * s->escala + 0.5);
     if (bw < 1) bw = 1;
     if (bh < 1) bh = 1;
-    if (!s->ew) {
-        s->ew = wl_egl_window_create(s->wl, bw, bh);
-        s->es = eglCreateWindowSurface(edpy, ecfg, (EGLNativeWindowType)s->ew, NULL);
-        eglMakeCurrent(edpy, s->es, s->es, ectx);
+    if (!s->p->ew) {
+        s->p->ew = wl_egl_window_create(s->p->wl, bw, bh);
+        s->p->es = eglCreateWindowSurface(edpy, ecfg, (EGLNativeWindowType)s->p->ew, NULL);
+        eglMakeCurrent(edpy, s->p->es, s->p->es, ectx);
         eglSwapInterval(edpy, 0); /* no bloquear esperando frames */
     } else if (bw != s->bw || bh != s->bh) {
-        wl_egl_window_resize(s->ew, bw, bh, 0, 0);
+        wl_egl_window_resize(s->p->ew, bw, bh, 0, 0);
     }
     s->bw = bw;
     s->bh = bh;
-    wp_viewport_set_destination(s->vp, s->w, s->h);
+    wp_viewport_set_destination(s->p->vp, s->w, s->h);
 }
 
 /*
@@ -103,12 +116,12 @@ static void tamano_buffer(Sup *s)
  */
 static void actualizar_blur(Sup *s)
 {
-    if (!efectos || !(efectos_caps & EXT_BACKGROUND_EFFECT_MANAGER_V1_CAPABILITY_BLUR) || !s->wl) return;
-    if (!s->be && s->blur <= 0) return;
-    if (s->be && s->blur_w == s->w && s->blur_h == s->h && s->blur_puesto == s->blur) return;
-    if (!s->be) s->be = ext_background_effect_manager_v1_get_background_effect(efectos, s->wl);
+    if (!efectos || !(efectos_caps & EXT_BACKGROUND_EFFECT_MANAGER_V1_CAPABILITY_BLUR) || !s->p->wl) return;
+    if (!s->p->be && s->blur <= 0) return;
+    if (s->p->be && s->p->blur_w == s->w && s->p->blur_h == s->h && s->p->blur_puesto == s->blur) return;
+    if (!s->p->be) s->p->be = ext_background_effect_manager_v1_get_background_effect(efectos, s->p->wl);
     if (s->blur <= 0) {
-        ext_background_effect_surface_v1_set_blur_region(s->be, NULL);
+        ext_background_effect_surface_v1_set_blur_region(s->p->be, NULL);
     } else {
         struct wl_region *rg = wl_compositor_create_region(compositor);
         int r = s->blur * 2 > s->h ? s->h / 2 : s->blur, w = s->w, h = s->h;
@@ -122,23 +135,23 @@ static void actualizar_blur(Sup *s)
                 wl_region_add(rg, in, h - 1 - i, w - 2 * in, 1);
             }
         }
-        ext_background_effect_surface_v1_set_blur_region(s->be, rg);
+        ext_background_effect_surface_v1_set_blur_region(s->p->be, rg);
         wl_region_destroy(rg);
     }
-    s->blur_w = s->w;
-    s->blur_h = s->h;
-    s->blur_puesto = s->blur;
+    s->p->blur_w = s->w;
+    s->p->blur_h = s->h;
+    s->p->blur_puesto = s->blur;
 }
 
 void sup_pintar(Sup *s)
 {
-    if (!s->configurado || !s->ew) return;
-    eglMakeCurrent(edpy, s->es, s->es, ectx);
+    if (!s->p || !s->configurado || !s->p->ew) return;
+    eglMakeCurrent(edpy, s->p->es, s->p->es, ectx);
     dibujo_inicio(s->bw, s->bh);
     s->pintar(s);
     dibujo_fin();
     actualizar_blur(s);
-    eglSwapBuffers(edpy, s->es); /* adjunta el buffer y hace commit */
+    eglSwapBuffers(edpy, s->p->es); /* adjunta el buffer y hace commit */
 }
 
 static void refrescar(Sup *s)
@@ -183,11 +196,13 @@ static const struct wp_fractional_scale_v1_listener fs_listener = {fs_preferida}
 
 void sup_input(Sup *s, int recibe)
 {
+    s->recibe = recibe;
+    if (!s->p) return; /* se aplica al crearla */
     if (recibe) {
-        wl_surface_set_input_region(s->wl, NULL); /* NULL = toda la superficie */
+        wl_surface_set_input_region(s->p->wl, NULL); /* NULL = toda la superficie */
     } else {
         struct wl_region *r = wl_compositor_create_region(compositor);
-        wl_surface_set_input_region(s->wl, r);
+        wl_surface_set_input_region(s->p->wl, r);
         wl_region_destroy(r);
     }
 }
@@ -196,28 +211,45 @@ void sup_input(Sup *s, int recibe)
 static void sup_reset_interno(Sup *s)
 {
     void (*pintar)(Sup *) = s->pintar, (*refr)(Sup *) = s->refrescar;
-    int blur = s->blur;
+    int blur = s->blur, recibe = s->recibe;
     memset(s, 0, sizeof *s);
     s->pintar = pintar;
     s->refrescar = refr;
     s->blur = blur;
+    s->recibe = recibe;
 }
 
-void sup_crear(Sup *s, struct wl_output *salida, uint32_t anclas, int w, int h, double escala)
+static void sup_crear(Sup *s, struct wl_output *salida, uint32_t anclas, int w, int h, double escala)
 {
     sup_reset_interno(s);
+    s->p = calloc(1, sizeof *s->p);
     s->escala = escala;
-    s->wl = wl_compositor_create_surface(compositor);
-    wl_surface_set_user_data(s->wl, s); /* para saber qué Sup es en los eventos del puntero */
-    s->vp = wp_viewporter_get_viewport(viewporter, s->wl);
-    s->fs = wp_fractional_scale_manager_v1_get_fractional_scale(fs_mgr, s->wl);
-    wp_fractional_scale_v1_add_listener(s->fs, &fs_listener, s);
-    s->ls = zwlr_layer_shell_v1_get_layer_surface(layer_shell, s->wl, salida, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,
+    s->p->wl = wl_compositor_create_surface(compositor);
+    wl_surface_set_user_data(s->p->wl, s); /* para saber qué Sup es en los eventos del puntero */
+    s->p->vp = wp_viewporter_get_viewport(viewporter, s->p->wl);
+    s->p->fs = wp_fractional_scale_manager_v1_get_fractional_scale(fs_mgr, s->p->wl);
+    wp_fractional_scale_v1_add_listener(s->p->fs, &fs_listener, s);
+    s->p->ls = zwlr_layer_shell_v1_get_layer_surface(layer_shell, s->p->wl, salida, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,
                                                   "yomipop");
-    zwlr_layer_surface_v1_add_listener(s->ls, &ls_listener, s);
-    zwlr_layer_surface_v1_set_anchor(s->ls, anclas);
-    zwlr_layer_surface_v1_set_size(s->ls, (uint32_t)w, (uint32_t)h);
-    zwlr_layer_surface_v1_set_keyboard_interactivity(s->ls, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+    zwlr_layer_surface_v1_add_listener(s->p->ls, &ls_listener, s);
+    zwlr_layer_surface_v1_set_anchor(s->p->ls, anclas);
+    zwlr_layer_surface_v1_set_size(s->p->ls, (uint32_t)w, (uint32_t)h);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(s->p->ls, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+    sup_input(s, s->recibe);
+}
+
+void sup_popup(Sup *s, const Monitor *m, int x, int y, int w, int h)
+{
+    if (!s->p)
+        sup_crear(s, wl_salida(m->nombre), ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT, w, h,
+                  m->escala);
+    zwlr_layer_surface_v1_set_margin(s->p->ls, y, 0, 0, x);
+    if (!s->configurado || w != s->w || h != s->h) {
+        zwlr_layer_surface_v1_set_size(s->p->ls, (uint32_t)w, (uint32_t)h);
+        wl_surface_commit(s->p->wl); /* el configure que vuelve dispara refrescar() */
+    } else {
+        sup_pintar(s); /* el commit del dibujo lleva también el margen nuevo */
+    }
 }
 
 /* ---------- ventanas normales (xdg-shell) ---------- */
@@ -249,41 +281,44 @@ static const struct xdg_wm_base_listener wm_listener = {wm_ping};
 void sup_ventana(Sup *s, const char *titulo, int w, int h)
 {
     sup_reset_interno(s);
+    s->p = calloc(1, sizeof *s->p);
     s->escala = 1;
     s->w = w;
     s->h = h;
-    s->wl = wl_compositor_create_surface(compositor);
-    wl_surface_set_user_data(s->wl, s);
-    s->vp = wp_viewporter_get_viewport(viewporter, s->wl);
-    s->fs = wp_fractional_scale_manager_v1_get_fractional_scale(fs_mgr, s->wl);
-    wp_fractional_scale_v1_add_listener(s->fs, &fs_listener, s);
-    s->xs = xdg_wm_base_get_xdg_surface(wm, s->wl);
-    xdg_surface_add_listener(s->xs, &xs_listener, s);
-    s->xt = xdg_surface_get_toplevel(s->xs);
-    xdg_toplevel_add_listener(s->xt, &xt_listener, s);
-    xdg_toplevel_set_title(s->xt, titulo);
-    xdg_toplevel_set_app_id(s->xt, "yomiocr");
-    xdg_toplevel_set_min_size(s->xt, w, h); /* min = max: Hyprland la deja flotante */
-    xdg_toplevel_set_max_size(s->xt, w, h);
-    wl_surface_commit(s->wl);
+    s->p->wl = wl_compositor_create_surface(compositor);
+    wl_surface_set_user_data(s->p->wl, s);
+    s->p->vp = wp_viewporter_get_viewport(viewporter, s->p->wl);
+    s->p->fs = wp_fractional_scale_manager_v1_get_fractional_scale(fs_mgr, s->p->wl);
+    wp_fractional_scale_v1_add_listener(s->p->fs, &fs_listener, s);
+    s->p->xs = xdg_wm_base_get_xdg_surface(wm, s->p->wl);
+    xdg_surface_add_listener(s->p->xs, &xs_listener, s);
+    s->p->xt = xdg_surface_get_toplevel(s->p->xs);
+    xdg_toplevel_add_listener(s->p->xt, &xt_listener, s);
+    xdg_toplevel_set_title(s->p->xt, titulo);
+    xdg_toplevel_set_app_id(s->p->xt, "yomiocr");
+    xdg_toplevel_set_min_size(s->p->xt, w, h); /* min = max: Hyprland la deja flotante */
+    xdg_toplevel_set_max_size(s->p->xt, w, h);
+    wl_surface_commit(s->p->wl);
 }
 
 void sup_destruir(Sup *s)
 {
-    if (s->es) {
+    if (!s->p) return;
+    if (s->p->es) {
         eglMakeCurrent(edpy, EGL_NO_SURFACE, EGL_NO_SURFACE, ectx);
-        eglDestroySurface(edpy, s->es);
+        eglDestroySurface(edpy, s->p->es);
     }
-    if (s->ew) wl_egl_window_destroy(s->ew);
-    if (s->be) ext_background_effect_surface_v1_destroy(s->be);
-    if (s->ls) zwlr_layer_surface_v1_destroy(s->ls);
-    if (s->xt) xdg_toplevel_destroy(s->xt);
-    if (s->xs) xdg_surface_destroy(s->xs);
-    if (s->fs) wp_fractional_scale_v1_destroy(s->fs);
-    if (s->vp) wp_viewport_destroy(s->vp);
-    if (s->wl) wl_surface_destroy(s->wl);
+    if (s->p->ew) wl_egl_window_destroy(s->p->ew);
+    if (s->p->be) ext_background_effect_surface_v1_destroy(s->p->be);
+    if (s->p->ls) zwlr_layer_surface_v1_destroy(s->p->ls);
+    if (s->p->xt) xdg_toplevel_destroy(s->p->xt);
+    if (s->p->xs) xdg_surface_destroy(s->p->xs);
+    if (s->p->fs) wp_fractional_scale_v1_destroy(s->p->fs);
+    if (s->p->vp) wp_viewport_destroy(s->p->vp);
+    if (s->p->wl) wl_surface_destroy(s->p->wl);
     if (sobre == s) sobre = NULL;
     if (foco == s) foco = NULL;
+    free(s->p);
     sup_reset_interno(s);
 }
 
@@ -291,7 +326,7 @@ void sup_destruir(Sup *s)
 
 static Sup *sup_de(struct wl_surface *w) { return w ? wl_surface_get_user_data(w) : NULL; }
 
-void wl_cursor(int forma)
+void plat_cursor_forma(int forma)
 {
     if (!forma_dev || !sobre || forma == forma_actual) return;
     static const uint32_t f[] = {WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT, WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER,
@@ -306,7 +341,7 @@ static void p_enter(void *d, struct wl_pointer *p, uint32_t serial, struct wl_su
     sobre = sup_de(s);
     serial_entrada = serial;
     forma_actual = -1;
-    wl_cursor(0); /* sin esto el cursor queda con la forma de la última ventana */
+    plat_cursor_forma(0); /* sin esto el cursor queda con la forma de la última ventana */
     if (sobre && cb->enter) cb->enter(sobre, wl_fixed_to_double(x), wl_fixed_to_double(y));
 }
 
@@ -397,7 +432,7 @@ static const struct wl_keyboard_listener k_listener = {
     .keymap = k_keymap, .enter = k_enter, .leave = k_leave, .key = k_key, .modifiers = k_mods, .repeat_info = k_repeat,
 };
 
-int wl_ctrl(void)
+int plat_ctrl(void)
 {
     return xestado && xkb_state_mod_name_is_active(xestado, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0;
 }
@@ -534,7 +569,7 @@ static void reg_remove(void *d, struct wl_registry *r, uint32_t id)
 }
 static const struct wl_registry_listener reg_listener = {reg_global, reg_remove};
 
-void wl_explicar_error(void)
+void plat_explicar_error(void)
 {
     int e = wl_display_get_error(dpy);
     if (!e) return;
@@ -552,7 +587,7 @@ void wl_explicar_error(void)
     }
 }
 
-int wl_iniciar(const WlPuntero *p)
+int wl_iniciar(const PlatEntrada *p)
 {
     cb = p;
     dpy = wl_display_connect(NULL);

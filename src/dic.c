@@ -1,40 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dic.h"
 
-#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
+
+#include "plat.h"
 
 int dic_abrir(Dic *d, const char *ruta)
 {
-    int fd = open(ruta, O_RDONLY | O_CLOEXEC);
-    struct stat st;
-    if (fd < 0 || fstat(fd, &st) < 0) {
-        perror(ruta);
-        if (fd >= 0) close(fd);
-        return -1;
-    }
-    void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-    close(fd);
-    if (m == MAP_FAILED || st.st_size < 28 || (memcmp(m, "YDX1", 4) && memcmp(m, "YDF1", 4))) {
+    size_t tam_m = 0;
+    const void *m = plat_mapear(ruta, &tam_m);
+    if (!m) return -1;
+    if (tam_m < 28 || (memcmp(m, "YDX1", 4) && memcmp(m, "YDF1", 4))) {
         fprintf(stderr, "%s: no es un índice YDX1\n", ruta);
-        if (m != MAP_FAILED) munmap(m, (size_t)st.st_size);
+        plat_desmapear(m, tam_m);
         return -1;
     }
     const uint32_t *h = (const uint32_t *)((const uint8_t *)m + 4);
     /* Que las tablas entren en el archivo (un .ydx cortado no debe hacer leer fuera del mapa). */
-    uint64_t tam = (uint64_t)st.st_size;
+    uint64_t tam = (uint64_t)tam_m;
     if ((uint64_t)h[2] + 12ull * h[0] > tam || h[3] > tam || (uint64_t)h[4] + 24ull * h[1] > tam || h[5] >= tam ||
         ((const char *)m)[tam - 1] != '\0') {
         fprintf(stderr, "%s: índice dañado (¿importación cortada?)\n", ruta);
-        munmap(m, (size_t)st.st_size);
+        plat_desmapear(m, tam_m);
         return -1;
     }
     d->base = m;
-    d->tam = (size_t)st.st_size;
+    d->tam = tam_m;
     d->nclaves = h[0];
     d->nentradas = h[1];
     d->claves = (const uint32_t *)(d->base + h[2]);
@@ -47,7 +39,7 @@ int dic_abrir(Dic *d, const char *ruta)
 
 void dic_cerrar(Dic *d)
 {
-    if (d->base) munmap((void *)d->base, d->tam);
+    if (d->base) plat_desmapear(d->base, d->tam);
     memset(d, 0, sizeof *d);
 }
 

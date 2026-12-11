@@ -321,7 +321,7 @@ static int cambio_dueno(sd_bus_message *m, void *u, sd_bus_error *e)
     return 0;
 }
 
-int tray_iniciar(Fuente *f, void (*fn)(int))
+int tray_iniciar(struct Fuente *f, void (*fn)(int))
 {
     accion = fn;
     fuente_icono(f, 0x8AAD /* 読 */, LADO, 0x3b4a8cffu, icono[0]);

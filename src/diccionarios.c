@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#define _GNU_SOURCE
 #include "diccionarios.h"
 
 #include <dirent.h>
-#include <ftw.h>
 #include <libgen.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,12 +9,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-static void xdg(const char *var, const char *defecto, const char *sub, char *o, size_t cap)
-{
-    const char *x = getenv(var), *home = getenv("HOME");
-    if (x && x[0]) snprintf(o, cap, "%s/yomiocr%s", x, sub);
-    else snprintf(o, cap, "%s/%s/yomiocr%s", home ? home : ".", defecto, sub);
-}
+#include "plat.h"
 
 /* mkdir -p */
 static int crear_carpetas(const char *ruta)
@@ -26,20 +19,18 @@ static int crear_carpetas(const char *ruta)
     for (char *p = t + 1; *p; p++)
         if (*p == '/') {
             *p = 0;
-            mkdir(t, 0755); /* si ya existe, da igual */
+            plat_mkdir(t); /* si ya existe, da igual */
             *p = '/';
         }
-    return mkdir(t, 0755) && access(t, W_OK) ? -1 : 0;
+    return plat_mkdir(t) && access(t, W_OK) ? -1 : 0;
 }
 
 static int buscar_datos(const char *nombre, char *o, size_t cap, int avisar)
 {
     char exe[PATH_MAX];
-    ssize_t l = readlink("/proc/self/exe", exe, sizeof exe - 1);
-    exe[l > 0 ? l : 0] = 0;
-    char c[3][PATH_MAX], base[PATH_MAX];
-    xdg("XDG_DATA_HOME", ".local/share", "", base, sizeof base);
-    snprintf(c[0], sizeof c[0], "%.3900s/%.150s", base, nombre);
+    snprintf(exe, sizeof exe, "%s", plat_ejecutable());
+    char c[3][PATH_MAX];
+    snprintf(c[0], sizeof c[0], "%.3900s/yomiocr/%.150s", plat_dir_datos(), nombre);
     snprintf(c[1], sizeof c[1], "%s/data/%s", dirname(exe), nombre);
     snprintf(c[2], sizeof c[2], "/usr/share/yomiocr/%s", nombre);
     for (int i = 0; i < 3; i++)
@@ -61,7 +52,7 @@ void dics_nombre_corto(const char *nombre, char *o, size_t cap)
     if (!k) snprintf(o, cap, "%s", nombre); /* todo era "[...]": mejor entero que vacío */
 }
 
-static void ruta_lista(char *o, size_t cap) { xdg("XDG_CONFIG_HOME", ".config", "/diccionarios.ini", o, cap); }
+static void ruta_lista(char *o, size_t cap) { snprintf(o, cap, "%s/yomiocr/diccionarios.ini", plat_dir_config()); }
 
 void dics_carpeta_img(const char *ydx, char *o, size_t cap)
 {
@@ -70,12 +61,30 @@ void dics_carpeta_img(const char *ydx, char *o, size_t cap)
     snprintf(o, cap, "%.*s.img", (int)l, ydx);
 }
 
-static int borrar_uno(const char *ruta, const struct stat *st, int tipo, struct FTW *f)
+/* rm -r: de adentro hacia afuera. Los enlaces simbólicos se borran, no se siguen (S_ISDIR de lstat). */
+static int borrar_arbol(const char *ruta, int prof)
 {
-    (void)st;
-    (void)tipo;
-    (void)f;
-    return remove(ruta);
+    struct stat st;
+#ifdef _WIN32
+    if (stat(ruta, &st)) return 0;
+#else
+    if (lstat(ruta, &st)) return 0;
+#endif
+    if (!S_ISDIR(st.st_mode)) return remove(ruta);
+    if (prof > 16) return -1;
+    DIR *d = opendir(ruta);
+    int r = 0;
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d))) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            char sub[PATH_MAX];
+            snprintf(sub, sizeof sub, "%s/%s", ruta, e->d_name);
+            r |= borrar_arbol(sub, prof + 1);
+        }
+        closedir(d);
+    }
+    return rmdir(ruta) ? -1 : r;
 }
 
 int dics_borrar_img(const char *ydx)
@@ -83,27 +92,22 @@ int dics_borrar_img(const char *ydx)
     char c[PATH_MAX];
     struct stat st;
     dics_carpeta_img(ydx, c, sizeof c);
-    if (lstat(c, &st) || !S_ISDIR(st.st_mode)) return 0;
-    /* de adentro hacia afuera, sin seguir enlaces */
-    return nftw(c, borrar_uno, 16, FTW_DEPTH | FTW_PHYS);
+    if (stat(c, &st) || !S_ISDIR(st.st_mode)) return 0;
+    return borrar_arbol(c, 0);
 }
 
 const char *dics_carpeta(void)
 {
     static char c[PATH_MAX];
-    char base[PATH_MAX];
-    xdg("XDG_DATA_HOME", ".local/share", "", base, sizeof base);
-    snprintf(c, sizeof c, "%.4000s/diccionarios", base);
+    snprintf(c, sizeof c, "%.4000s/yomiocr/diccionarios", plat_dir_datos());
     return crear_carpetas(c) ? NULL : c;
 }
 
 long long dics_version(void)
 {
     char r[PATH_MAX];
-    struct stat st;
     ruta_lista(r, sizeof r);
-    if (stat(r, &st)) return 0;
-    return (long long)st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec;
+    return plat_mtime_ns(r);
 }
 
 static int ya_esta(const DicInfo *d, int n, const char *ruta)
