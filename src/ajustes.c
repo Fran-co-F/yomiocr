@@ -434,6 +434,17 @@ static void fin_importacion(int codigo)
         snprintf(titulo, sizeof titulo, "%s", basename(copia));
     }
     recargar_dics(); /* la lista pudo cambiar mientras importaba */
+    /* recargar_dics ya lo encuentra suelto en la carpeta (con el nombre del archivo): ponerle el título */
+    for (int i = 0; i < ndl; i++)
+        if (!strcmp(dl[i].ruta, dest)) {
+            snprintf(dl[i].nombre, sizeof dl[i].nombre, "%s", titulo);
+            dl[i].activo = 1;
+            guardar_dics();
+            snprintf(estado_dic, sizeof estado_dic, "Listo: «%s» (%u entradas). Se usa desde el próximo Shift.", titulo,
+                     dl_entradas[i]);
+            dic_bien = 1;
+            return;
+        }
     if (ndl >= MAX_DICS) {
         unlink(dest);
         dics_borrar_img(dest);
