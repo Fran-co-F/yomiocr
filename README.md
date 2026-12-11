@@ -99,7 +99,9 @@ Y que arranque con la sesión (`yomiocr` queda en la bandeja del sistema).
   `make install` agrega la plantilla de usuario `~/.config/noctalia/yomiocr.toml`; noctalia escribe
   la paleta en `~/.config/yomiocr/noctalia.ini` con cada cambio de tema y yomiocr la toma sola.
 - **Opacidad y blur**: con opacidad menor a 100 % el popup le pide blur al compositor por
-  `ext-background-effect-v1` (no hacen falta reglas en Hyprland).
+  `ext-background-effect-v1` (no hacen falta reglas en Hyprland). Si el compositor no lo ofrece
+  (y en Windows), lo hace yomiocr con la captura del Shift: es una foto difuminada de lo que había
+  atrás, así que no sigue lo que se mueva después.
 - **Copiar la oración al soltar Shift**: al fijar el popup, la oración bajo el mouse va al
   portapapeles (con `wl-copy`). Si sigue en el renglón de abajo o empezó en el de arriba, se suman
   hasta un 。！？」 o hasta un renglón que empieza con 「『（【.
@@ -158,7 +160,7 @@ Cambia solo `src/win/`; el OCR, los diccionarios, el popup y Anki son el mismo c
 
 - dibujo: EGL/GLES2 con [ANGLE](https://chromium.googlesource.com/angle/angle) sobre Direct3D 11.
   El popup se presenta por DirectComposition, con transparencia real; si no hay, sale opaco con
-  las esquinas recortadas. Por ahora no hay blur.
+  las esquinas recortadas. El blur lo hace yomiocr desde la captura (ver «Opacidad y blur»).
 - captura: DXGI Desktop Duplication (la imagen ya compuesta en la GPU; anda con juegos en
   pantalla completa sin bordes), con GDI de respaldo. El popup se excluye de la captura
   (`WDA_EXCLUDEFROMCAPTURE`).

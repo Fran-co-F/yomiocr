@@ -63,6 +63,7 @@ static void ef_caps(void *d, struct ext_background_effect_manager_v1 *m, uint32_
     efectos_caps = flags;
 }
 static const struct ext_background_effect_manager_v1_listener ef_listener = {ef_caps};
+int plat_blur_compositor(void) { return efectos && (efectos_caps & EXT_BACKGROUND_EFFECT_MANAGER_V1_CAPABILITY_BLUR); }
 static struct zwlr_screencopy_manager_v1 *screencopy;
 struct wl_shm *wl_shm_(void) { return shm; }
 struct zwlr_screencopy_manager_v1 *wl_screencopy(void) { return screencopy; }

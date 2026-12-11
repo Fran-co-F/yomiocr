@@ -321,8 +321,17 @@ static const char *fs_rect =
     " if (v_forma.w > 0.0) a -= clamp(0.5 - d - v_forma.w, 0.0, 1.0);"
     " gl_FragColor = v_c * a; }";
 
-static GLuint prog_texto, prog_rect, prog_imagen;
-static GLint u_pant_t, u_pant_r, u_pant_i;
+/* Fondo difuminado: la textura opaca, recortada a un rectángulo redondeado (forma: medio ancho,
+ * medio alto, radio). highp si hay: en mediump las coordenadas de un popup grande pierden el medio píxel. */
+static const char *fs_fondo =
+    "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n"
+    "uniform sampler2D t; uniform vec3 forma; varying vec2 v_uv; varying vec4 v_c;"
+    "void main(){ vec2 q = abs((v_uv - 0.5) * forma.xy * 2.0) - forma.xy + forma.z;"
+    " float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - forma.z;"
+    " gl_FragColor = vec4(texture2D(t, v_uv).rgb, 1.0) * clamp(0.5 - d, 0.0, 1.0); }";
+
+static GLuint prog_texto, prog_rect, prog_imagen, prog_fondo;
+static GLint u_pant_t, u_pant_r, u_pant_i, u_pant_f, u_forma_f;
 static int listo, pant_w, pant_h;
 
 #define MAXV 6 * 8192
@@ -370,6 +379,9 @@ static void iniciar_gl(void)
     prog_texto = compilar(vs_texto, fs_texto, at, 3);
     prog_rect = compilar(vs_rect, fs_rect, ar, 4);
     prog_imagen = compilar(vs_texto, fs_imagen, at, 3);
+    prog_fondo = compilar(vs_texto, fs_fondo, at, 3);
+    u_pant_f = glGetUniformLocation(prog_fondo, "pant");
+    u_forma_f = glGetUniformLocation(prog_fondo, "forma");
     u_pant_i = glGetUniformLocation(prog_imagen, "pant");
     u_pant_t = glGetUniformLocation(prog_texto, "pant");
     u_pant_r = glGetUniformLocation(prog_rect, "pant");
@@ -505,14 +517,14 @@ void dibujo_textura_borrar(unsigned t)
     if (x) glDeleteTextures(1, &x);
 }
 
-void dibujo_textura(unsigned tex, float x, float y, float w, float h)
+static void textura(GLuint prog, unsigned tex, float x, float y, float w, float h)
 {
     vaciar_rects(); /* respetar el orden de dibujo */
     vaciar_texto();
     float v[6][8] = {{x, y, 0, 0, 1, 1, 1, 1},         {x + w, y, 1, 0, 1, 1, 1, 1}, {x + w, y + h, 1, 1, 1, 1, 1, 1},
                      {x, y, 0, 0, 1, 1, 1, 1},         {x + w, y + h, 1, 1, 1, 1, 1, 1}, {x, y + h, 0, 1, 1, 1, 1, 1}};
-    glUseProgram(prog_imagen);
-    glUniform2f(u_pant_i, (float)pant_w, (float)pant_h);
+    glUseProgram(prog);
+    glUniform2f(prog == prog_fondo ? u_pant_f : u_pant_i, (float)pant_w, (float)pant_h);
     glBindTexture(GL_TEXTURE_2D, tex);
     glDisableVertexAttribArray(3);
     for (int i = 0; i < 3; i++) glEnableVertexAttribArray((GLuint)i);
@@ -520,6 +532,16 @@ void dibujo_textura(unsigned tex, float x, float y, float w, float h)
     glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 8 * 4, &v[0][2]);
     glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 8 * 4, &v[0][4]);
     glDrawArrays(GL_TRIANGLES, 0, 6);
+}
+
+void dibujo_textura(unsigned tex, float x, float y, float w, float h) { textura(prog_imagen, tex, x, y, w, h); }
+
+void dibujo_textura_redondeada(unsigned tex, float x, float y, float w, float h, float radio)
+{
+    if (!listo) iniciar_gl();
+    glUseProgram(prog_fondo);
+    glUniform3f(u_forma_f, w / 2, h / 2, radio);
+    textura(prog_fondo, tex, x, y, w, h);
 }
 
 void dibujo_recorte(float x, float y, float w, float h)

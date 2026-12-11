@@ -54,4 +54,6 @@ void dibujo_recorte(float x, float y, float w, float h);
 unsigned dibujo_textura_crear(const uint8_t *rgba, int w, int h);
 void dibujo_textura_borrar(unsigned tex);
 void dibujo_textura(unsigned tex, float x, float y, float w, float h);
+/* La textura opaca (sin mirar su alfa), recortada a un rectángulo de esquinas redondeadas. */
+void dibujo_textura_redondeada(unsigned tex, float x, float y, float w, float h, float radio);
 #endif

@@ -88,6 +88,8 @@ void sup_ventana(Sup *s, const char *titulo, int w, int h);
 void sup_destruir(Sup *s);
 void sup_pintar(Sup *s);
 void sup_input(Sup *s, int recibe); /* 0: el mouse la atraviesa; 1: la superficie entera recibe */
+/* El compositor difumina lo de atrás (Sup.blur); si no, el programa lo hace con la captura. */
+int plat_blur_compositor(void);
 void plat_cursor_forma(int forma);  /* 0 flecha, 1 mano (botón), 2 texto */
 int plat_ctrl(void);                /* Control apretado (atajos en la ventana de configuración) */
 

@@ -119,6 +119,20 @@ static float desp;
  * no tapa el renglón ni se sale de la pantalla, y lo que no entra se ve con la rueda. */
 static int alto_tope;
 static float recorte_y;    /* arriba de esto (en px del buffer) no se dibuja contenido: el aviso de Anki */
+
+/* Blur hecho por el programa, donde el compositor no lo ofrece (Windows, compositores sin
+ * ext-background-effect): lo que hay detrás del popup sale de la captura del último Shift, achicado
+ * y difuminado en la CPU, y va de fondo opaco con el tinte del tema encima. Es una foto: si atrás se
+ * mueve algo, el fondo no lo sigue. Lo que cae fuera de la captura (zona chica) estira el borde. */
+static unsigned captura_gen = 1; /* cambia con cada captura nueva */
+static struct {
+    int x, y, w, h;      /* popup (lógico, relativo al monitor) para el que se armó */
+    unsigned gen;        /* captura de la que salió */
+    uint8_t *rgba;       /* armado y todavía sin subir */
+    int tw, th;
+    unsigned tex;
+} fondo;
+static int blur_app;     /* este popup usa el fondo de arriba */
 static int glifos_fijos;   /* los glifos [0, glifos_fijos) son el aviso: van sin desplazar ni recortar */
 static Entrada entrada_de(int i) { return dic_entrada(&dics[res[i].dic], res[i].entrada); }
 static Entrada palabra(int g) { return entrada_de(grupos[g].m[0]); } /* término y lectura del grupo */
@@ -189,6 +203,7 @@ static void descargar_ocr(void)
     imagen_liberar(&captura);
     imagen_liberar(&pantalla);
     captura.w = captura.h = pantalla.w = pantalla.h = 0;
+    captura_gen++;
     nlineas = 0; /* las líneas eran de una captura vieja */
     cache_valida = 0;
     if (cfg.verbose) fprintf(stderr, "modelos descargados (%d min sin uso)\n", aj.descargar_min);
@@ -547,9 +562,79 @@ static int componer_popup(void)
     return alto;
 }
 
+/* Caja de radio r (promedio de 2r+1) sobre n valores RGB separados por paso, con los bordes estirados. */
+static void caja(float *v, int n, int paso, int r, float *tmp)
+{
+    for (int i = 0; i < n; i++) memcpy(tmp + 3 * i, v + (size_t)3 * i * paso, 3 * sizeof(float));
+    for (int i = 0; i < n; i++) {
+        float a[3] = {0, 0, 0};
+        for (int k = -r; k <= r; k++) {
+            int j = i + k < 0 ? 0 : i + k >= n ? n - 1 : i + k;
+            a[0] += tmp[3 * j], a[1] += tmp[3 * j + 1], a[2] += tmp[3 * j + 2];
+        }
+        float *o = v + (size_t)3 * i * paso;
+        o[0] = a[0] / (float)(2 * r + 1), o[1] = a[1] / (float)(2 * r + 1), o[2] = a[2] / (float)(2 * r + 1);
+    }
+}
+
+/* Arma (si cambió algo) el fondo difuminado para el popup en (x, y, w, h). */
+static void armar_fondo(int x, int y, int w, int h)
+{
+    const Imagen *src = !pantalla_es_captura && pantalla.rgb ? &pantalla : &captura;
+    int ox = src == &pantalla ? 0 : cap_ox, oy = src == &pantalla ? 0 : cap_oy;
+    if (!src->rgb || src->w <= 0 || src->h <= 0) return;
+    if (fondo.gen == captura_gen && fondo.x == x && fondo.y == y && fondo.w == w && fondo.h == h) return;
+    double t = ms(), e = mon.escala;
+    /* achicar de a f×f píxeles físicos (unos 4 lógicos) y difuminar lo chico: barato y suave al estirarlo */
+    int f = (int)(4 * e + .5), X0 = (int)(x * e + .5) - ox, Y0 = (int)(y * e + .5) - oy;
+    if (f < 2) f = 2;
+    int tw = ((int)(w * e + .5) + f - 1) / f, th = ((int)(h * e + .5) + f - 1) / f;
+    float *v = malloc((size_t)tw * (size_t)th * 3 * sizeof(float)), *tmp = malloc((size_t)(tw > th ? tw : th) * 3 * sizeof(float));
+    uint8_t *rgba = malloc((size_t)tw * (size_t)th * 4);
+    if (!v || !tmp || !rgba) {
+        free(v), free(tmp), free(rgba);
+        return;
+    }
+    for (int j = 0; j < th; j++)
+        for (int i = 0; i < tw; i++) {
+            float a[3] = {0, 0, 0};
+            for (int dy = 0; dy < f; dy += 2) /* uno de cada dos: con lo que se difumina después no se nota */
+                for (int dx = 0; dx < f; dx += 2) {
+                    int px = X0 + i * f + dx, py = Y0 + j * f + dy;
+                    px = px < 0 ? 0 : px >= src->w ? src->w - 1 : px;
+                    py = py < 0 ? 0 : py >= src->h ? src->h - 1 : py;
+                    const uint8_t *p = src->rgb + ((size_t)py * (size_t)src->w + (size_t)px) * 3;
+                    a[0] += p[0], a[1] += p[1], a[2] += p[2];
+                }
+            float n = (float)(((f + 1) / 2) * ((f + 1) / 2));
+            float *o = v + ((size_t)j * (size_t)tw + (size_t)i) * 3;
+            o[0] = a[0] / n, o[1] = a[1] / n, o[2] = a[2] / n;
+        }
+    for (int pasada = 0; pasada < 3; pasada++) { /* tres cajas ≈ gaussiana */
+        for (int j = 0; j < th; j++) caja(v + (size_t)j * (size_t)tw * 3, tw, 1, 2, tmp);
+        for (int i = 0; i < tw; i++) caja(v + (size_t)i * 3, th, tw, 2, tmp);
+    }
+    for (size_t k = 0; k < (size_t)tw * (size_t)th; k++) {
+        rgba[4 * k] = (uint8_t)(v[3 * k] + .5f), rgba[4 * k + 1] = (uint8_t)(v[3 * k + 1] + .5f);
+        rgba[4 * k + 2] = (uint8_t)(v[3 * k + 2] + .5f), rgba[4 * k + 3] = 255;
+    }
+    free(v), free(tmp), free(fondo.rgba);
+    fondo.rgba = rgba, fondo.tw = tw, fondo.th = th;
+    fondo.x = x, fondo.y = y, fondo.w = w, fondo.h = h, fondo.gen = captura_gen;
+    if (cfg.verbose) fprintf(stderr, "fondo difuminado %dx%d: %.2f ms\n", tw, th, ms() - t);
+}
+
 static void pintar(Sup *s)
 {
     float E = (float)s->escala;
+    if (fondo.rgba) { /* recién armado: a textura */
+        if (fondo.tex) dibujo_textura_borrar(fondo.tex);
+        fondo.tex = dibujo_textura_crear(fondo.rgba, fondo.tw, fondo.th);
+        free(fondo.rgba);
+        fondo.rgba = NULL;
+    }
+    if (blur_app && fondo.tex)
+        dibujo_textura_redondeada(fondo.tex, 0, 0, (float)s->bw, (float)s->bh, POP_RADIO_BORDE * E);
     /* fondo y marco por separado: si el borde fuera un rectángulo lleno debajo del fondo, la
      * opacidad del fondo mostraría el borde y no lo que hay detrás del popup */
     dibujo_rect(POP_MARCO * E, POP_MARCO * E, (float)s->bw - 2 * POP_MARCO * E, (float)s->bh - 2 * POP_MARCO * E,
@@ -602,7 +687,9 @@ static void mostrar(const Car *c)
     double e = mon.escala;
     int mw = (int)(mon.w / e), mh = (int)(mon.h / e);
     /* blur del compositor detrás, con el radio de las esquinas del borde */
-    popup.blur = aj.blur && aj.opacidad < 100 ? (int)POP_RADIO_BORDE : 0;
+    int quiere_blur = aj.blur && aj.opacidad < 100;
+    blur_app = quiere_blur && !plat_blur_compositor();
+    popup.blur = quiere_blur && !blur_app ? (int)POP_RADIO_BORDE : 0;
     if (!popup_vivo) {
         popup.pintar = pintar;
         popup.refrescar = refrescar;
@@ -643,6 +730,7 @@ static void mostrar(const Car *c)
     } else {
         alto = componer_popup();
     }
+    if (blur_app) armar_fondo(popup_x, popup_y, aj.ancho, alto);
     sup_popup(&popup, &mon, popup_x, popup_y, aj.ancho, alto);
 }
 
@@ -771,6 +859,7 @@ static void escanear(void)
             pantalla_es_captura = 0;
         }
     }
+    captura_gen++;
     double t1 = ms();
     uint64_t hash = hash_imagen(&captura);
     int igual = cache_valida && hash == hash_ant && cap_ox == ox_ant && cap_oy == oy_ant && !strcmp(mon.nombre, mon_ant);
