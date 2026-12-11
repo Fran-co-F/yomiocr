@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /* plat.h en Linux: rutas XDG, instancia única (flock), archivos mapeados. POSIX, sin ventanas: lo
- * usan también las pruebas y yomipop. */
+ * usan también las pruebas y yomipop. También los sockets para AnkiConnect. */
 #define _GNU_SOURCE
 #include "plat.h"
 
+#include <arpa/inet.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
@@ -11,6 +13,8 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -95,4 +99,51 @@ long long plat_mtime_ns(const char *ruta)
     struct stat st;
     if (stat(ruta, &st)) return 0;
     return (long long)st.st_mtim.tv_sec * 1000000000LL + st.st_mtim.tv_nsec;
+}
+
+int plat_renombrar(const char *de, const char *a) { return rename(de, a); }
+
+/* ---------- red ---------- */
+
+long long plat_tcp_conectar(const char *ip, int puerto, int tope_ms)
+{
+    struct sockaddr_in dir = {.sin_family = AF_INET, .sin_port = htons((uint16_t)puerto)};
+    if (inet_pton(AF_INET, ip, &dir.sin_addr) != 1) return -2;
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -1;
+    struct timeval to = {tope_ms / 1000, (tope_ms % 1000) * 1000};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &to, sizeof to);
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &to, sizeof to); /* acota también el connect() */
+    if (connect(fd, (struct sockaddr *)&dir, sizeof dir) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int plat_tcp_enviar(long long s, const void *datos, size_t n)
+{
+    const char *b = datos;
+    for (size_t enviado = 0; enviado < n;) {
+        ssize_t w = write((int)s, b + enviado, n - enviado);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return -1;
+        enviado += (size_t)w;
+    }
+    return 0;
+}
+
+long plat_tcp_recibir(long long s, void *buf, size_t cap)
+{
+    for (;;) {
+        ssize_t k = read((int)s, buf, cap);
+        if (k >= 0) return (long)k;
+        if (errno == EINTR) continue;
+        return errno == EAGAIN || errno == EWOULDBLOCK ? -2 : -1;
+    }
+}
+
+void plat_tcp_cerrar(long long s)
+{
+    if (s >= 0) close((int)s);
 }

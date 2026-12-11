@@ -148,5 +148,18 @@ int plat_una_instancia(const char *nombre); /* 0 si somos la única; dura lo que
 const void *plat_mapear(const char *ruta, size_t *tam); /* solo lectura; NULL si no se pudo */
 void plat_desmapear(const void *p, size_t tam);
 int plat_mkdir(const char *ruta);
+int plat_renombrar(const char *de, const char *a); /* reemplazando a si existe (atómico donde se pueda) */
+/* La fuente para un patrón ("Noto Sans CJK JP") o una ruta a un .ttf/.otf/.ttc. 0 si hay. */
+int plat_fuente(const char *patron, char *ruta, size_t cap, int *indice);
+
+/* ---------- red: lo justo para AnkiConnect (TCP a una IP local) ---------- */
+
+/* Conecta a ip:puerto (IPv4 numérica) con ese tope para conectar, mandar y recibir. Devuelve el
+ * socket, -1 si no hay nadie escuchando o -2 si la dirección no es válida. */
+long long plat_tcp_conectar(const char *ip, int puerto, int tope_ms);
+int plat_tcp_enviar(long long s, const void *datos, size_t n); /* 0 si salió todo */
+/* Bytes recibidos, 0 al cerrar la otra punta, -1 error, -2 si venció el tope. */
+long plat_tcp_recibir(long long s, void *buf, size_t cap);
+void plat_tcp_cerrar(long long s);
 long long plat_mtime_ns(const char *ruta); /* 0 si no existe */
 #endif

@@ -2,7 +2,6 @@
 #include "texto.h"
 
 #include <GLES2/gl2.h>
-#include <fontconfig/fontconfig.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include <harfbuzz/hb.h>
@@ -11,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "plat.h"
 #include "utf8.h"
 
 /* ---------- fuente ---------- */
@@ -28,21 +28,12 @@ struct Fuente {
 
 Fuente *fuente_abrir(const char *patron)
 {
-    FcInit();
-    FcPattern *p = FcNameParse((const FcChar8 *)patron);
-    FcConfigSubstitute(NULL, p, FcMatchPattern);
-    FcDefaultSubstitute(p);
-    FcResult res;
-    FcPattern *m = FcFontMatch(NULL, p, &res);
-    FcChar8 *archivo = NULL;
+    char archivo[1024];
     int indice = 0;
-    if (!m || FcPatternGetString(m, FC_FILE, 0, &archivo) != FcResultMatch) {
-        fprintf(stderr, "fontconfig: nada para '%s'\n", patron);
-        if (m) FcPatternDestroy(m);
-        FcPatternDestroy(p);
+    if (plat_fuente(patron, archivo, sizeof archivo, &indice)) {
+        fprintf(stderr, "no encuentro una fuente para '%s'\n", patron);
         return NULL;
     }
-    FcPatternGetInteger(m, FC_INDEX, 0, &indice);
     fprintf(stderr, "fuente: %s (índice %d)\n", archivo, indice);
 
     Fuente *f = calloc(1, sizeof *f);
@@ -50,15 +41,11 @@ Fuente *fuente_abrir(const char *patron)
         fprintf(stderr, "freetype: no pude abrir %s\n", archivo);
         if (f && f->ft) FT_Done_FreeType(f->ft);
         free(f);
-        FcPatternDestroy(m);
-        FcPatternDestroy(p);
         return NULL;
     }
-    hb_blob_t *blob = hb_blob_create_from_file((const char *)archivo);
+    hb_blob_t *blob = hb_blob_create_from_file(archivo);
     f->hb_cara = hb_face_create(blob, (unsigned)indice);
     hb_blob_destroy(blob);
-    FcPatternDestroy(m);
-    FcPatternDestroy(p);
     return f;
 }
 

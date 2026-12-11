@@ -4,20 +4,17 @@
 #include "anki.h"
 
 #include "ajustes.h"
+#include "plat.h"
 #include "utf8.h"
 
-#include <arpa/inet.h>
 #include <errno.h>
 #include <stdio.h> /* antes de jpeglib.h, que usa FILE */
 #include <jpeglib.h>
 #include <json-c/json.h>
-#include <netdb.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
-#include <sys/socket.h>
-#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -33,24 +30,16 @@ static void destino(char *host, size_t cap, int *puerto)
     if (!strcmp(host, "localhost") || !host[0]) snprintf(host, cap, "127.0.0.1");
 }
 
-/* ---------- HTTP + JSON ---------- */
-
-static int escribir_todo(int fd, const char *buf, size_t len)
+#ifdef _WIN32
+static char *strcasestr(const char *h, const char *n) /* no está en Windows */
 {
-    for (size_t enviado = 0; enviado < len;) {
-        ssize_t w = write(fd, buf + enviado, len - enviado);
-        if (w < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-        if (w == 0) {
-            errno = EPIPE;
-            return -1;
-        }
-        enviado += (size_t)w;
-    }
-    return 0;
+    for (size_t l = strlen(n); *h; h++)
+        if (!strncasecmp(h, n, l)) return (char *)h;
+    return NULL;
 }
+#endif
+
+/* ---------- HTTP + JSON ---------- */
 
 /* POST de {"action":..., "version":6, "params":...}. Devuelve "result" (hay que liberar con
  * json_object_put) o NULL dejando el error en err. Se queda con `params`. */
@@ -67,18 +56,12 @@ static json_object *invocar(const char *accion, json_object *params, char *err, 
     char host[128];
     int puerto;
     destino(host, sizeof host, &puerto);
-    struct sockaddr_in dir = {.sin_family = AF_INET, .sin_port = htons((uint16_t)puerto)};
-    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (inet_pton(AF_INET, host, &dir.sin_addr) != 1) {
+    long long fd = plat_tcp_conectar(host, puerto, 4000);
+    if (fd == -2) {
         snprintf(err, cap, "dirección de AnkiConnect inválida: %s (usá una IP o localhost)", host);
         goto fin;
     }
-    struct timeval to = {4, 0};
-    if (fd >= 0) {
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &to, sizeof to);
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &to, sizeof to); /* acota también el connect() */
-    }
-    if (fd < 0 || connect(fd, (struct sockaddr *)&dir, sizeof dir) < 0) {
+    if (fd < 0) {
         snprintf(err, cap, "Anki no está abierto (nadie escucha en %s:%d)", host, puerto);
         goto fin;
     }
@@ -88,9 +71,9 @@ static json_object *invocar(const char *accion, json_object *params, char *err, 
                       "POST / HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\n"
                       "Connection: close\r\n\r\n",
                       host, largo);
-    if (nc < 0 || (size_t)nc >= sizeof cab || escribir_todo(fd, cab, (size_t)nc) < 0 ||
-        escribir_todo(fd, cuerpo, largo) < 0) {
-        snprintf(err, cap, "AnkiConnect cortó la conexión: %s", strerror(errno));
+    if (nc < 0 || (size_t)nc >= sizeof cab || plat_tcp_enviar(fd, cab, (size_t)nc) < 0 ||
+        plat_tcp_enviar(fd, cuerpo, largo) < 0) {
+        snprintf(err, cap, "AnkiConnect cortó la conexión");
         goto fin;
     }
     size_t capr = 65536, n = 0;
@@ -99,13 +82,12 @@ static json_object *invocar(const char *accion, json_object *params, char *err, 
         snprintf(err, cap, "sin memoria para respuesta de AnkiConnect");
         goto fin;
     }
-    ssize_t k;
-    int err_lectura = 0;
+    long k;
+    int err_lectura = 0; /* -1 error, -2 venció el tope */
     for (;;) {
-        k = read(fd, r + n, capr - n - 1);
+        k = plat_tcp_recibir(fd, r + n, capr - n - 1);
         if (k < 0) {
-            if (errno == EINTR) continue;
-            err_lectura = errno;
+            err_lectura = (int)k;
             break;
         }
         if (k == 0) break;
@@ -126,11 +108,10 @@ static json_object *invocar(const char *accion, json_object *params, char *err, 
     char *json = strstr(r, "\r\n\r\n");
     json_object *resp = json ? json_tokener_parse(json + 4) : NULL, *e, *v;
     if (!resp) {
-        if (err_lectura == EAGAIN || err_lectura == EWOULDBLOCK)
+        if (err_lectura == -2)
             snprintf(err, cap, "Anki no contestó en 4 s (¿hay un diálogo abierto en Anki?)");
         else if (!n)
-            snprintf(err, cap, "AnkiConnect cerró sin contestar%s%s", err_lectura ? ": " : "",
-                     err_lectura ? strerror(err_lectura) : "");
+            snprintf(err, cap, "AnkiConnect cerró sin contestar%s", err_lectura ? " (error de red)" : "");
         else /* p. ej. "HTTP/1.1 403 Forbidden" */
             snprintf(err, cap, "AnkiConnect respondió: %.*s", (int)strcspn(r, "\r\n"), r);
         free(r);
@@ -147,7 +128,7 @@ static json_object *invocar(const char *accion, json_object *params, char *err, 
     }
     json_object_put(resp);
 fin:
-    if (fd >= 0) close(fd);
+    plat_tcp_cerrar(fd);
     json_object_put(req);
     return res;
 }

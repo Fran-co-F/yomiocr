@@ -29,7 +29,7 @@ PROTO_H = $(PROTOS:%=build/%-client-protocol.h)
 PROTO_O = $(PROTOS:%=build/%-protocol.o)
 # Portable (src/) y lo de Linux (src/linux/: Wayland, Hyprland, evdev, D-Bus). Ver src/plat.h.
 OBJS    = ocrpop ajustes tema anki ocr imagen texto dic deconj buscar diccionarios
-PLAT    = plat archivos wl captura hypr tecla tray portal
+PLAT    = plat archivos fuentes wl captura hypr tecla tray portal
 
 all: yomiocr
 
@@ -37,7 +37,7 @@ yomiocr: $(OBJS:%=build/%.o) $(PLAT:%=build/linux/%.o) $(PROTO_O)
 	$(CC) -o $@ $^ $(LDLIBS) $(ORT_LIBS)
 
 # el primer prototipo (barra con la línea que llega por stdin); no se instala
-yomipop: build/main.o build/texto.o build/dic.o build/deconj.o build/buscar.o build/linux/archivos.o $(PROTO_O)
+yomipop: build/main.o build/texto.o build/dic.o build/deconj.o build/buscar.o build/linux/archivos.o build/linux/fuentes.o $(PROTO_O)
 	$(CC) -o $@ $^ $(LDLIBS)
 
 build/%-client-protocol.h: proto/%.xml | build
@@ -56,6 +56,7 @@ build/%.o: build/%.c
 
 build:
 	mkdir -p build
+
 build/linux: | build
 	mkdir -p build/linux
 

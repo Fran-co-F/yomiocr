@@ -17,6 +17,13 @@
 #include <string.h>
 
 #include "onnxruntime_c_api.h"
+#ifdef _WIN32
+/* solo esto de windows.h (que choca con las macros SAL del header de onnxruntime) */
+#include <wchar.h>
+__declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned cp, unsigned long fl, const char *s, int n,
+                                                       wchar_t *w, int nw);
+#define CP_UTF8 65001
+#endif
 
 #define DET_W 960
 #define DET_H 544
@@ -68,7 +75,14 @@ static OrtSession *abrir_sesion(Ocr *o, const char *ruta)
      * se liberan al terminar cada corrida en vez de quedar reservadas para la próxima. */
     if (!st) st = ort->DisableCpuMemArena(op);
     if (!st) st = ort->DisableMemPattern(op);
+#ifdef _WIN32
+    /* en Windows la ruta va en UTF-16 */
+    wchar_t ruta_w[1024];
+    if (!MultiByteToWideChar(CP_UTF8, 0, ruta, -1, ruta_w, 1024)) ruta_w[0] = 0;
+    if (!st) st = ort->CreateSession(o->env, ruta_w, op, &s);
+#else
     if (!st) st = ort->CreateSession(o->env, ruta, op, &s);
+#endif
     if (op) ort->ReleaseSessionOptions(op);
     if (st) {
         fprintf(stderr, "onnxruntime: %s\n", ort->GetErrorMessage(st));

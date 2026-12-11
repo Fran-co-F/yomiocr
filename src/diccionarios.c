@@ -184,5 +184,5 @@ int dics_guardar(const DicInfo *d, int n)
         unlink(tmp);
         return -1;
     }
-    return rename(tmp, r);
+    return plat_renombrar(tmp, r);
 }

@@ -164,17 +164,16 @@ static void importar_meikipop(void)
 
 int ajustes_cargar(void)
 {
-    static struct timespec visto;
-    struct stat st;
-    if (stat(ajustes_ruta(), &st)) { /* no existe: primera vez */
+    static long long visto;
+    long long t = plat_mtime_ns(ajustes_ruta());
+    if (!t) { /* no existe: primera vez */
         importar_meikipop();
         ajustes_guardar();
-        if (stat(ajustes_ruta(), &st)) return 0;
-        visto = st.st_mtim;
+        if (!(visto = plat_mtime_ns(ajustes_ruta()))) return 0;
         return 1;
     }
-    if (st.st_mtim.tv_sec == visto.tv_sec && st.st_mtim.tv_nsec == visto.tv_nsec) return 0;
-    visto = st.st_mtim;
+    if (t == visto) return 0;
+    visto = t;
     FILE *f = fopen(ajustes_ruta(), "r");
     if (!f) return 0;
     char linea[512];
@@ -217,7 +216,7 @@ int ajustes_guardar(void)
         else fprintf(f, "%s = %s\n", fl->clave, fl->s);
     }
     if (fclose(f)) return -1;
-    return rename(tmp, ajustes_ruta());
+    return plat_renombrar(tmp, ajustes_ruta());
 }
 
 /* ---------- la ventana ---------- */
@@ -403,19 +402,21 @@ static void fin_importacion(int codigo)
     for (char *ln = imp_sal, *sig; ln && *ln; ln = sig) {
         sig = strchr(ln, '\n');
         if (sig) *sig++ = 0;
+        size_t l = strlen(ln);
+        if (l && ln[l - 1] == '\r') ln[l - 1] = 0; /* Python en Windows escribe \r\n */
         if (!strncmp(ln, "TITULO\t", 7)) snprintf(titulo, sizeof titulo, "%s", ln + 7);
         else if (ln[0]) snprintf(ultima, sizeof ultima, "%.299s", ln); /* el error suele ser la última línea */
     }
     int ok = codigo == 0 && !access(imp_tmp, R_OK);
     char dest[PATH_MAX], img_tmp[PATH_MAX], img_dest[PATH_MAX];
     if (ok) {
-        ok = !ruta_destino(imp_zip, dest, sizeof dest) && !rename(imp_tmp, dest);
+        ok = !ruta_destino(imp_zip, dest, sizeof dest) && !plat_renombrar(imp_tmp, dest);
     }
     if (ok) { /* las imágenes, si trae */
         dics_carpeta_img(imp_tmp, img_tmp, sizeof img_tmp);
         dics_carpeta_img(dest, img_dest, sizeof img_dest);
         dics_borrar_img(dest); /* restos de uno viejo con el mismo nombre */
-        if (!access(img_tmp, F_OK) && rename(img_tmp, img_dest)) {
+        if (!access(img_tmp, F_OK) && plat_renombrar(img_tmp, img_dest)) {
             unlink(dest);
             ok = 0;
         }
