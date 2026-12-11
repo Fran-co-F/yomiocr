@@ -131,6 +131,7 @@ Hyprland), EGL + GLES2 con texto propio (HarfBuzz + FreeType en un atlas), y la 
 | `src/linux/plat.c`, `src/linux/archivos.c`, `src/linux/fuentes.c` | bucle de eventos (`poll`), timers, procesos, portapapeles, rutas XDG, `mmap`, sockets, fontconfig |
 | `src/win/` | el puerto a Windows (experimental): Win32 + EGL de ANGLE, Desktop Duplication, hook de teclado; ver abajo |
 | `tools/importar.py` | convierte diccionarios de Yomitan al índice `.ydx` |
+| `tools/ico.py` | arma el ícono de Windows (`.ico`) a partir de los PNG de `yomiocr.svg` |
 | `src/main.c` | `yomipop`, el primer prototipo: popup para líneas que llegan por stdin (`make yomipop`) |
 
 Por cada Shift (2560×1440, zona media): captura ~6 ms, detección ~25 ms (0 si la pantalla no
@@ -139,11 +140,19 @@ los modelos cargados, ~33 MB sin ellos.
 
 ## Windows (experimental)
 
-`make win-deps` baja las dependencias (paquetes de MSYS2 y onnxruntime para Windows) a
-`third_party/win/`, y `make win` compila con mingw-w64 y arma `build/win/yomiocr/`: el `.exe`, las
-DLLs, los datos y los modelos. Esa carpeta se copia entera a Windows 10/11 y se corre `yomiocr.exe`
-(`yomiocr.exe -v` desde una consola muestra lo que hace). Para agregar diccionarios hace falta
-Python 3 en el `PATH`.
+En [Releases](https://github.com/Fran-co-F/yomiocr/releases) hay un instalador
+(`yomiocr-…-setup.exe`) y un `.zip` portable para Windows 10/11 x64. Los dos traen los modelos y
+Jitendex, así que anda apenas se abre: mantené Shift sobre texto japonés. El instalador no pide
+administrador (instala en `%LOCALAPPDATA%\Programs\yomiocr`), ofrece arrancar con Windows y se
+desinstala desde Configuración → Aplicaciones; la config y los diccionarios que agregues quedan.
+Para importar otros diccionarios hace falta [Python 3](https://www.python.org/downloads/) en el
+`PATH`. `yomiocr.exe -v` desde una consola muestra lo que hace (tiempos, captura, errores).
+
+Para compilarlo: `make win-deps` baja las dependencias (paquetes de MSYS2 y onnxruntime para
+Windows) a `third_party/win/`, y `make win` compila con mingw-w64 y arma `build/win/yomiocr/`: el
+`.exe`, las DLLs, los datos, los modelos y sus licencias. `make win-instalador` arma el instalador
+con [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`src/win/yomiocr.iss`); sin Windows anda con
+Wine: `make win-instalador ISCC="wine …/ISCC.exe"`.
 
 Cambia solo `src/win/`; el OCR, los diccionarios, el popup y Anki son el mismo código:
 
@@ -158,8 +167,9 @@ Cambia solo `src/win/`; el OCR, los diccionarios, el popup y Anki son el mismo c
 - bandeja con `Shell_NotifyIcon`; config en `%APPDATA%\yomiocr`, diccionarios en `%LOCALAPPDATA%\yomiocr`;
   fuente: la pedida si está instalada; si no, Yu Gothic UI o Meiryo.
 
-Probado en Wine (popup, configuración, Anki, importar diccionarios); la captura y el Shift sobre
-otros programas solo se pueden probar en un Windows de verdad.
+Probado en Wine (popup, configuración, Anki, importar diccionarios, instalador) y en una VM con
+Windows 10; falta más uso con juegos de verdad: si algo no anda, abrí un issue con la salida de
+`yomiocr.exe -v`.
 
 ## Créditos
 
@@ -169,7 +179,9 @@ otros programas solo se pueden probar en un Windows de verdad.
 - [**meikiocr**](https://github.com/rtr46/meikiocr) (rtr46, Apache-2.0): los modelos de OCR y el
   preproceso que `src/ocr.c` reproduce.
 - [**Jitendex**](https://jitendex.org) y el formato de diccionarios de [Yomitan](https://github.com/yomidevs/yomitan).
-  El diccionario no se incluye: se genera con `make diccionario` desde el que descargues (respetá su licencia).
+  En Linux el diccionario no se incluye: se genera con `make diccionario` desde el que descargues
+  (respetá su licencia). La versión de Windows trae Jitendex convertido (CC BY-SA 4.0, basado en
+  JMdict del EDRDG); las licencias de todo lo que trae están en `licencias/`.
 - [**onnxruntime**](https://github.com/microsoft/onnxruntime) (MIT): el header de la API en C está en
   `third_party/onnxruntime/`.
 - Los protocolos de `proto/` son de sus respectivos proyectos (wayland-protocols, wlr-protocols,

@@ -79,15 +79,31 @@ WIN_DLLS = libEGL.dll libGLESv2.dll libfreetype-6.dll libharfbuzz-0.dll libjson-
 
 win: $(WIN_DIST)/yomiocr.exe
 
-build/win/recursos.o: src/win/yomiocr.rc src/win/yomiocr.manifest | build/win
-	$(WIN_RC) -I src/win -O coff -o $@ $<
+build/win/recursos.o: src/win/yomiocr.rc src/win/yomiocr.manifest build/win/yomiocr.ico | build/win
+	$(WIN_RC) -I src/win -I build/win -O coff -o $@ $<
 
-$(WIN_DIST)/yomiocr.exe: $(WIN_SRC) src/*.h build/win/recursos.o | build/win
+build/win/yomiocr.ico: yomiocr.svg tools/ico.py | build/win
+	for n in 16 24 32 48 64 256; do rsvg-convert -w $$n -h $$n -o build/win/icono-$$n.png $<; done
+	python3 tools/ico.py $@ $(foreach n,16 24 32 48 64 256,build/win/icono-$(n).png)
+
+# Instalador (Inno Setup 6). Sin Windows, con Wine: make win-instalador ISCC="wine ~/.wine/drive_c/.../ISCC.exe"
+VERSION = 0.1.0
+ISCC ?= ISCC.exe
+win-instalador: win
+	$(ISCC) /Q /DVersion=$(VERSION) src/win/yomiocr.iss
+	@echo "listo: build/win/yomiocr-$(VERSION)-setup.exe"
+
+$(WIN_DIST)/yomiocr.exe: $(WIN_SRC) src/*.h src/win/LICENCIAS.txt build/win/recursos.o | build/win
 	mkdir -p $(WIN_DIST)/data/modelos $(WIN_DIST)/tools
 	$(WIN_CC) $(WIN_CFLAGS) -mwindows -o $@ $(WIN_SRC) build/win/recursos.o $(WIN_LIBS)
 	cp $(addprefix $(WIN_DEP)/bin/,$(WIN_DLLS)) $(WIN_ORT)/lib/onnxruntime.dll $(WIN_DIST)/
 	cp data/deconjugator.json $(WIN_DIST)/data/
 	cp tools/importar.py $(WIN_DIST)/tools/
+	rm -rf $(WIN_DIST)/licencias && mkdir -p $(WIN_DIST)/licencias/onnxruntime
+	cp -r $(WIN_DEP)/share/licenses/. $(WIN_DIST)/licencias/
+	cp $(WIN_ORT)/LICENSE $(WIN_ORT)/ThirdPartyNotices.txt $(WIN_DIST)/licencias/onnxruntime/
+	cp LICENSE $(WIN_DIST)/licencias/yomiocr-LICENSE.txt
+	cp src/win/LICENCIAS.txt $(WIN_DIST)/licencias/LEEME.txt
 	if [ -f data/jitendex.ydx ]; then cp data/jitendex.ydx $(WIN_DIST)/data/; fi
 	for m in $(wildcard $(DATOS)/modelos/*.onnx $(HOME)/.cache/huggingface/hub/models--rtr46--*/snapshots/*/*.onnx); do \
 	  cp -u $$m $(WIN_DIST)/data/modelos/; done
@@ -168,4 +184,4 @@ test: | build/linux
 	  $(shell pkg-config --cflags --libs json-c) -ljpeg -lm -o build/test_core
 	./build/test_core
 
-.PHONY: win win-deps all clean install uninstall modelos diccionario test
+.PHONY: win win-deps win-instalador all clean install uninstall modelos diccionario test

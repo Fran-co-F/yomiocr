@@ -1,0 +1,18 @@
+yomiocr - licencias de lo que viene en esta carpeta
+
+yomiocr: GPL-3.0-or-later (yomiocr-LICENSE.txt). Código fuente:
+https://github.com/Fran-co-F/yomiocr
+
+data/deconjugator.json: de meikipop (rtr46, GPL-3.0), https://github.com/rtr46/meikipop
+
+data/modelos/*.onnx: modelos de meikiocr (rtr46, Apache-2.0), https://github.com/rtr46/meikiocr
+y https://huggingface.co/rtr46
+
+data/jitendex.ydx: Jitendex (https://jitendex.org), CC BY-SA 4.0, convertido al formato de
+yomiocr por tools/importar.py. Jitendex se basa en JMdict (EDRDG, CC BY-SA 4.0).
+
+onnxruntime.dll: Microsoft, MIT (onnxruntime/LICENSE, onnxruntime/ThirdPartyNotices.txt).
+
+Las demás DLLs (ANGLE, FreeType, HarfBuzz, json-c, libpng, libjpeg-turbo, zlib, bzip2, brotli,
+graphite2, GLib, libiconv, gettext, PCRE2, runtime de GCC y winpthreads) son los paquetes de
+MSYS2 (https://packages.msys2.org); cada carpeta de acá tiene la licencia de su paquete.
