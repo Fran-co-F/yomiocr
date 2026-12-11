@@ -128,13 +128,38 @@ Hyprland), EGL + GLES2 con texto propio (HarfBuzz + FreeType en un atlas), y la 
 | `src/deconj.c` | deconjugación (puerto de la de meikipop, mismo `deconjugator.json`) |
 | `src/buscar.c`, `src/dic.c` | coincidencia más larga sobre índices `.ydx` mapeados en memoria, en varios diccionarios |
 | `src/linux/hypr.c`, `src/linux/tecla.c` | IPC de Hyprland; Shift por evdev como respaldo |
-| `src/linux/plat.c`, `src/linux/archivos.c` | bucle de eventos (`poll`), timers, procesos, portapapeles, rutas XDG, `mmap` |
+| `src/linux/plat.c`, `src/linux/archivos.c`, `src/linux/fuentes.c` | bucle de eventos (`poll`), timers, procesos, portapapeles, rutas XDG, `mmap`, sockets, fontconfig |
+| `src/win/` | el puerto a Windows (experimental): Win32 + EGL de ANGLE, Desktop Duplication, hook de teclado; ver abajo |
 | `tools/importar.py` | convierte diccionarios de Yomitan al índice `.ydx` |
 | `src/main.c` | `yomipop`, el primer prototipo: popup para líneas que llegan por stdin (`make yomipop`) |
 
 Por cada Shift (2560×1440, zona media): captura ~6 ms, detección ~25 ms (0 si la pantalla no
 cambió), ~11 ms por línea reconocida (solo la del mouse) y búsqueda ~0,05 ms. Memoria: ~84 MB con
 los modelos cargados, ~33 MB sin ellos.
+
+## Windows (experimental)
+
+`make win-deps` baja las dependencias (paquetes de MSYS2 y onnxruntime para Windows) a
+`third_party/win/`, y `make win` compila con mingw-w64 y arma `build/win/yomiocr/`: el `.exe`, las
+DLLs, los datos y los modelos. Esa carpeta se copia entera a Windows 10/11 y se corre `yomiocr.exe`
+(`yomiocr.exe -v` desde una consola muestra lo que hace). Para agregar diccionarios hace falta
+Python 3 en el `PATH`.
+
+Cambia solo `src/win/`; el OCR, los diccionarios, el popup y Anki son el mismo código:
+
+- dibujo: EGL/GLES2 con [ANGLE](https://chromium.googlesource.com/angle/angle) sobre Direct3D 11.
+  El popup se presenta por DirectComposition, con transparencia real; si no hay, sale opaco con
+  las esquinas recortadas. Por ahora no hay blur.
+- captura: DXGI Desktop Duplication (la imagen ya compuesta en la GPU; anda con juegos en
+  pantalla completa sin bordes), con GDI de respaldo. El popup se excluye de la captura
+  (`WDA_EXCLUDEFROMCAPTURE`).
+- Shift: hook de teclado de bajo nivel. No ve las teclas si el foco está en un programa que corre
+  como administrador, salvo que yomiocr también corra así.
+- bandeja con `Shell_NotifyIcon`; config en `%APPDATA%\yomiocr`, diccionarios en `%LOCALAPPDATA%\yomiocr`;
+  fuente: la pedida si está instalada; si no, Yu Gothic UI o Meiryo.
+
+Probado en Wine (popup, configuración, Anki, importar diccionarios); la captura y el Shift sobre
+otros programas solo se pueden probar en un Windows de verdad.
 
 ## Créditos
 

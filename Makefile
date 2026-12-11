@@ -57,6 +57,58 @@ build/%.o: build/%.c
 build:
 	mkdir -p build
 
+# ---------- Windows (cruzado con mingw-w64; ver src/win/ y «Windows» en el README) ----------
+# Las dependencias son los paquetes de MSYS2 (mingw64) desempaquetados en third_party/win/ y
+# onnxruntime-win-x64 de los releases de Microsoft: «make win-deps» los baja.
+WIN_CC   = x86_64-w64-mingw32-gcc
+WIN_RC   = x86_64-w64-mingw32-windres
+WIN_DEP  = third_party/win/mingw64
+WIN_ORT  = third_party/win/onnxruntime-win-x64-1.27.0
+WIN_CFLAGS = -std=gnu11 -O2 -Wall -Wextra -Wno-missing-field-initializers -Isrc -I$(WIN_DEP)/include \
+             -I$(WIN_DEP)/include/freetype2 -I$(WIN_DEP)/include/harfbuzz -Ithird_party/onnxruntime \
+             -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00
+WIN_LIBS = -L$(WIN_DEP)/lib -L$(WIN_ORT)/lib -lEGL -lGLESv2 -lfreetype -lharfbuzz -ljson-c -lpng16 -ljpeg -lz \
+           -lonnxruntime -ld3d11 -ldxgi -ldwmapi -lshcore -lcomdlg32 -lws2_32 -lgdi32 -luser32 -lshell32 -lole32 -lm
+WIN_SRC  = $(OBJS:%=src/%.c) src/win/plat.c src/win/captura.c src/win/archivos.c
+WIN_DIST = build/win/yomiocr
+# DLLs que hay que llevar al lado del .exe
+WIN_DLLS = libEGL.dll libGLESv2.dll libfreetype-6.dll libharfbuzz-0.dll libjson-c-5.dll libpng16-16.dll \
+           libjpeg-8.dll zlib1.dll libbz2-1.dll libbrotlidec.dll libbrotlicommon.dll libgraphite2.dll \
+           libglib-2.0-0.dll libintl-8.dll libiconv-2.dll libpcre2-8-0.dll libgcc_s_seh-1.dll \
+           libwinpthread-1.dll libstdc++-6.dll
+
+win: $(WIN_DIST)/yomiocr.exe
+
+build/win/recursos.o: src/win/yomiocr.rc src/win/yomiocr.manifest | build/win
+	$(WIN_RC) -I src/win -O coff -o $@ $<
+
+$(WIN_DIST)/yomiocr.exe: $(WIN_SRC) src/*.h build/win/recursos.o | build/win
+	mkdir -p $(WIN_DIST)/data/modelos $(WIN_DIST)/tools
+	$(WIN_CC) $(WIN_CFLAGS) -mwindows -o $@ $(WIN_SRC) build/win/recursos.o $(WIN_LIBS)
+	cp $(addprefix $(WIN_DEP)/bin/,$(WIN_DLLS)) $(WIN_ORT)/lib/onnxruntime.dll $(WIN_DIST)/
+	cp data/deconjugator.json $(WIN_DIST)/data/
+	cp tools/importar.py $(WIN_DIST)/tools/
+	if [ -f data/jitendex.ydx ]; then cp data/jitendex.ydx $(WIN_DIST)/data/; fi
+	for m in $(wildcard $(DATOS)/modelos/*.onnx $(HOME)/.cache/huggingface/hub/models--rtr46--*/snapshots/*/*.onnx); do \
+	  cp -u $$m $(WIN_DIST)/data/modelos/; done
+	@echo "listo: $(WIN_DIST)/ (copiá la carpeta entera a Windows y corré yomiocr.exe)"
+
+build/win: | build
+	mkdir -p build/win
+
+WIN_PAQ = angleproject egl-headers gles-headers freetype harfbuzz json-c libpng libjpeg-turbo zlib bzip2 brotli \
+          graphite2 glib2 libiconv gettext-runtime pcre2 libgcc libstdc%2B%2B libwinpthread
+win-deps:
+	mkdir -p third_party/win/pkgs
+	curl -sfL https://repo.msys2.org/mingw/mingw64/ -o third_party/win/pkgs/indice.html
+	cd third_party/win/pkgs && for p in $(WIN_PAQ); do \
+	  f=$$(grep -o "mingw-w64-x86_64-$$p-[0-9r][^\"]*\.pkg\.tar\.zst\"" indice.html | tr -d '"' | sort -V | tail -1); \
+	  [ -f "$$f" ] || curl -sfLO "https://repo.msys2.org/mingw/mingw64/$$f"; \
+	  tar --zstd -xf "$$f" -C .. --exclude='.*'; done
+	mkdir -p $(WIN_DEP)/include/KHR && cp /usr/include/KHR/khrplatform.h $(WIN_DEP)/include/KHR/
+	cd third_party/win && curl -sfLO https://github.com/microsoft/onnxruntime/releases/download/v1.27.0/onnxruntime-win-x64-1.27.0.zip \
+	  && python3 -I -c "import zipfile; zipfile.ZipFile('onnxruntime-win-x64-1.27.0.zip').extractall('.')"
+
 build/linux: | build
 	mkdir -p build/linux
 
@@ -116,4 +168,4 @@ test: | build/linux
 	  $(shell pkg-config --cflags --libs json-c) -ljpeg -lm -o build/test_core
 	./build/test_core
 
-.PHONY: all clean install uninstall modelos diccionario test
+.PHONY: win win-deps all clean install uninstall modelos diccionario test
