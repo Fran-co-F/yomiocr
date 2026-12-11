@@ -27,6 +27,7 @@
 #define UMBRAL_DET 0.5f
 #define UMBRAL_REC 0.1f
 #define SOLAPE 0.3f
+#define SOLAPE_PUNT 0.8f /* entre un signo y una letra: las cajas de 「」、。 ocupan la celda entera */
 
 static const OrtApi *ort;
 
@@ -223,6 +224,16 @@ typedef struct {
     float puntaje;
 } Candidato;
 
+/* Signos de puntuación (también las formas verticales): su caja es de celda completa aunque el
+ * dibujo ocupe la mitad, así que pisan al carácter de al lado («「音» perdía el 音). */
+static int es_puntuacion(uint32_t c)
+{
+    return (c >= 0x21 && c <= 0x2F) || (c >= 0x3A && c <= 0x40) || (c >= 0x5B && c <= 0x60) || (c >= 0x7B && c <= 0x7E) ||
+           (c >= 0x2010 && c <= 0x206F) || (c >= 0x3000 && c <= 0x303F) || (c >= 0xFE10 && c <= 0xFE1F) ||
+           (c >= 0xFE30 && c <= 0xFE4F) || (c >= 0xFF01 && c <= 0xFF0F) || (c >= 0xFF1A && c <= 0xFF20) ||
+           (c >= 0xFF3B && c <= 0xFF40) || (c >= 0xFF5B && c <= 0xFF65) || c == 0x30FB; /* ・ */
+}
+
 static int cmp_puntaje(const void *a, const void *b)
 {
     float x = ((const Candidato *)a)->puntaje, y = ((const Candidato *)b)->puntaje;
@@ -340,7 +351,8 @@ int ocr_reconocer(Ocr *o, const Imagen *im, Linea *l)
     malloc_trim(0);
 
     /* Supresión de solapamientos: de mayor a menor confianza, se descarta lo que pise más del
-     * 30% de algo ya aceptado, sobre el eje de lectura (x en horizontal, y en vertical). */
+     * 30% de algo ya aceptado, sobre el eje de lectura (x en horizontal, y en vertical); entre un
+     * signo y una letra, solo si están casi en el mismo lugar. */
     qsort(cand, (size_t)nc, sizeof *cand, cmp_puntaje);
     int v = l->vertical;
     for (int i = 0; i < nc && l->ncar < OCR_MAX_CARS; i++) {
@@ -352,7 +364,7 @@ int ocr_reconocer(Ocr *o, const Imagen *im, Linea *l)
             if (c0 >= a1 || a0 >= c1) continue;
             float inter = (float)((c1 < a1 ? c1 : a1) - (c0 > a0 ? c0 : a0));
             float menor = fminf((float)(c1 - c0), (float)(a1 - a0)) + 1e-6f;
-            pisa = inter / menor > SOLAPE;
+            pisa = inter / menor > (es_puntuacion(c->cp) != es_puntuacion(a->cp) ? SOLAPE_PUNT : SOLAPE);
         }
         if (!pisa) l->car[l->ncar++] = *c;
     }

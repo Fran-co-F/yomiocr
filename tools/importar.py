@@ -42,9 +42,10 @@ RE_IMG_OK = re.compile(r"\.(png|jpe?g)$", re.I)
 
 
 def marca_imagen(n):
-    ruta = str(n.get("path") or "")
-    partes = ruta.replace("\\", "/").split("/")
-    if not RE_IMG_OK.search(ruta) or ruta.startswith("/") or ".." in partes or "|" in ruta:
+    ruta = str(n.get("path") or "").replace("\\", "/")
+    partes = ruta.split("/")
+    if (not RE_IMG_OK.search(ruta) or ruta.startswith("/") or ".." in partes
+            or any(c in ruta for c in "|\x01\x02\r\n")):
         return ""
     IMAGENES.add(ruta)
     num = lambda v: f"{float(v):g}" if isinstance(v, (int, float)) and v > 0 else ""

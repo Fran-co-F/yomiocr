@@ -44,10 +44,12 @@ static uint8_t *leer_jpeg(FILE *f, int max_lado, int *w, int *h)
     struct jpeg_decompress_struct c;
     ErrorJpeg e;
     uint8_t *volatile rgba = NULL;
+    uint8_t *volatile fila = NULL;
     c.err = jpeg_std_error(&e.pub);
     e.pub.error_exit = jpeg_fallo;
     if (setjmp(e.salto)) {
         jpeg_destroy_decompress(&c);
+        free(fila);
         free(rgba);
         return NULL;
     }
@@ -62,7 +64,7 @@ static uint8_t *leer_jpeg(FILE *f, int max_lado, int *w, int *h)
         return NULL;
     }
     rgba = malloc((size_t)ancho * (size_t)alto * 4);
-    uint8_t *fila = malloc((size_t)ancho * 3);
+    fila = malloc((size_t)ancho * 3);
     if (!rgba || !fila) {
         free(fila);
         jpeg_destroy_decompress(&c);

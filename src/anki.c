@@ -587,21 +587,38 @@ int anki_subir_archivo(const char *ruta, const char *nombre, char *err, size_t c
     }
     unsigned char *d = NULL;
     size_t n = 0, cap = 0, r;
+    const size_t max = 16u << 20;
     do { /* las imágenes de diccionario son chicas: entera a memoria */
-        if (n + 65536 > cap) {
-            unsigned char *x = realloc(d, cap = cap ? cap * 2 : 65536);
-            if (!x || cap > (16u << 20)) {
-                free(x ? x : d);
+        if (n == cap) {
+            if (cap >= max) {
+                if (fgetc(f) == EOF) break; /* justo en el tope (o error, chequeado abajo) */
+                free(d);
                 fclose(f);
                 snprintf(err, caperr, "%s es demasiado grande", ruta);
                 return -1;
             }
+            size_t ncap = cap ? cap * 2 : 65536;
+            if (ncap > max) ncap = max;
+            unsigned char *x = realloc(d, ncap);
+            if (!x) {
+                free(d);
+                fclose(f);
+                snprintf(err, caperr, "sin memoria para leer %s", ruta);
+                return -1;
+            }
             d = x;
+            cap = ncap;
         }
         r = fread(d + n, 1, cap - n, f);
         n += r;
     } while (r > 0);
+    int err_lect = ferror(f);
     fclose(f);
+    if (err_lect) {
+        free(d);
+        snprintf(err, caperr, "error leyendo %s", ruta);
+        return -1;
+    }
     char *b64 = base64(d, n);
     free(d);
     if (!b64) {

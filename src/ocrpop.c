@@ -344,11 +344,14 @@ static void tamano_imagen(const Marca *m, const Img *im, float px, float E, floa
  */
 static float componer_renglon(int dic, const char *p, int l, int px, uint32_t color, float x, float y, float maxw, float E)
 {
-    char txt[2048];
+    char buf[2048];
+    char *txt = (size_t)l + 1 <= sizeof buf ? buf : malloc((size_t)l + 1);
+    size_t cap = txt ? ((size_t)l + 1 <= sizeof buf ? sizeof buf : (size_t)l + 1) : sizeof buf;
+    if (!txt) txt = buf;
     float anchos[16], altos[16];
     Img *ims[16];
     int nobj = 0, k = 0, solo_blancos = 1;
-    for (int i = 0; i < l && k + 4 < (int)sizeof txt;) {
+    for (int i = 0; i < l && (size_t)k + 4 < cap;) {
         Marca m = {0};
         size_t lm = p[i] == '\x01' ? leer_marca(p + i, (size_t)(l - i), &m) : 0;
         if (!lm) {
@@ -367,6 +370,7 @@ static float componer_renglon(int dic, const char *p, int l, int px, uint32_t co
     }
     txt[k] = 0;
     if (nobj == 1 && solo_blancos) { /* bloque */
+        if (txt != buf) free(txt);
         if (!ims[0] || npuestas >= 32) return 0;
         float w = anchos[0], h = altos[0], tope = 240 * E;
         if (w > maxw) { h *= maxw / w; w = maxw; }
@@ -376,6 +380,7 @@ static float componer_renglon(int dic, const char *p, int l, int px, uint32_t co
     }
     int g0 = glifos.n;
     float alto = componer_obj(fuente, &glifos, txt, k, px, color, x, y, maxw, 0, NULL, anchos, nobj);
+    if (txt != buf) free(txt);
     for (int g = g0; g < glifos.n; g++) {
         const Glifo *gl = &glifos.g[g];
         if (!(gl->gid & GLIFO_OBJETO)) continue;
@@ -569,13 +574,7 @@ static void pintar(Sup *s)
                 POP_RADIO_FONDO * E, C_FONDO);
     dibujo_marco(0, 0, (float)s->bw, (float)s->bh, POP_RADIO_BORDE * E, POP_MARCO * E,
                  estado == FIJO ? C_BORDE_FIJO : C_BORDE);
-    for (int i = 0; i < nbotones; i++) {
-        int st = anki_estado[botones[i].entrada];
-        uint32_t c = st == A_EXISTE || st == A_AGREGADA ? C_BOTON_OK : st == A_ERROR ? C_BOTON_MAL : C_BOTON;
-        if (i == encima && st != A_ENVIANDO) c = st == A_EXISTE || st == A_AGREGADA ? C_BOTON_OK_ENCIMA : C_BOTON_ENCIMA;
-        dibujo_rect(botones[i].x, botones[i].y, botones[i].w, botones[i].h, POP_RADIO_BTN * E, c);
-    }
-    /* el contenido, recortado adentro del marco (y debajo del aviso de Anki) */
+    /* el contenido (incluidos botones), recortado adentro del marco y debajo del aviso de Anki */
     dibujo_recorte(0, recorte_y, (float)s->bw, (float)s->bh - POP_MARCO * E - recorte_y);
     for (int k = 0; k < ntex_a_borrar; k++) dibujo_textura_borrar(tex_a_borrar[k]);
     ntex_a_borrar = 0;
@@ -587,6 +586,12 @@ static void pintar(Sup *s)
             im->rgba = NULL;
         }
         if (im->tex) dibujo_textura(im->tex, puestas[k].x, puestas[k].y, puestas[k].w, puestas[k].h);
+    }
+    for (int i = 0; i < nbotones; i++) {
+        int st = anki_estado[botones[i].entrada];
+        uint32_t c = st == A_EXISTE || st == A_AGREGADA ? C_BOTON_OK : st == A_ERROR ? C_BOTON_MAL : C_BOTON;
+        if (i == encima && st != A_ENVIANDO) c = st == A_EXISTE || st == A_AGREGADA ? C_BOTON_OK_ENCIMA : C_BOTON_ENCIMA;
+        dibujo_rect(botones[i].x, botones[i].y, botones[i].w, botones[i].h, POP_RADIO_BTN * E, c);
     }
     for (int k = 0; k < nchips; k++) dibujo_rect(chips[k].x, chips[k].y, chips[k].w, chips[k].h, 4 * E, C_SEPARADOR);
     for (int k = 0; k < nseps; k++) dibujo_rect(POP_PAD * E, seps[k], (float)s->bw - 2 * POP_PAD * E, E, 0, C_SEPARADOR);
@@ -993,6 +998,19 @@ static void texto_agregar(Texto *t, const char *s, size_t n)
 }
 static void texto_poner(Texto *t, const char *s) { texto_agregar(t, s, strlen(s)); }
 
+static void texto_poner_html(Texto *t, const char *s, size_t n)
+{
+    size_t i = 0, ini = 0;
+    for (; i < n; i++) {
+        const char *r = s[i] == '&' ? "&amp;" : s[i] == '<' ? "&lt;" : s[i] == '>' ? "&gt;" : NULL;
+        if (!r) continue;
+        if (i > ini) texto_agregar(t, s + ini, i - ini);
+        texto_poner(t, r);
+        ini = i + 1;
+    }
+    if (i > ini) texto_agregar(t, s + ini, i - ini);
+}
+
 /* ¿La línea empieza con el número de acepción del importador ("① ", "· ")? Devuelve sus bytes. */
 static int numero_acepcion(const char *p, size_t l)
 {
@@ -1008,13 +1026,14 @@ static int numero_acepcion(const char *p, size_t l)
  */
 /* Una imagen de la glosa para Anki: la sube con un nombre fijo por diccionario y archivo (Anki no
  * guarda dos copias si se repite) y pone el <img>. Si no se puede, la saltea. */
-static void imagen_html(Texto *t, int dic, const Marca *m)
+static void imagen_html(Texto *t, int dic, const Marca *m, int *img_ok)
 {
     char rel[PATH_MAX], ruta[PATH_MAX * 2], nombre[512], err[256];
-    if (!dimg[dic][0] || m->lruta >= sizeof rel) return;
+    if (!*img_ok || !dimg[dic][0] || m->lruta >= sizeof rel) return;
     memcpy(rel, m->ruta, m->lruta);
     rel[m->lruta] = 0;
     snprintf(ruta, sizeof ruta, "%s/%s", dimg[dic], rel);
+    if (access(ruta, R_OK)) return; /* falta el archivo local: saltear solo esta imagen */
     /* yomiocr_<carpeta del diccionario>_<ruta con _ en vez de />, solo con caracteres seguros */
     const char *b = strrchr(dimg[dic], '/');
     b = b ? b + 1 : dimg[dic];
@@ -1025,6 +1044,7 @@ static void imagen_html(Texto *t, int dic, const Marca *m)
             *c = '_';
     if (anki_subir_archivo(ruta, nombre, err, sizeof err)) {
         fprintf(stderr, "Anki: sin imagen: %s\n", err);
+        *img_ok = 0; /* si Anki no contesta, no insistir con el resto de las imágenes */
         return;
     }
     char tag[700];
@@ -1038,27 +1058,25 @@ static void imagen_html(Texto *t, int dic, const Marca *m)
 }
 
 /* Un renglón de la glosa en HTML: el texto escapado y las marcas de imagen como <img>. */
-static void renglon_html(Texto *t, int dic, const char *p, size_t l)
+static void renglon_html(Texto *t, int dic, const char *p, size_t l, int *img_ok)
 {
-    char esc[4096];
     while (l) {
         const char *m = memchr(p, '\x01', l);
         size_t n = m ? (size_t)(m - p) : l;
-        html_escapar(p, n, esc, sizeof esc);
-        texto_poner(t, esc);
+        texto_poner_html(t, p, n);
         p += n;
         l -= n;
         if (!l) break;
         Marca mk = {0};
         size_t lm = leer_marca(p, l, &mk);
         if (!lm) lm = 1; /* \x01 suelto: fuera */
-        if (mk.ruta) imagen_html(t, dic, &mk);
+        if (mk.ruta) imagen_html(t, dic, &mk, img_ok);
         p += lm;
         l -= lm;
     }
 }
 
-static void glosa_html(Texto *t, int dic, const char *glosa)
+static void glosa_html(Texto *t, int dic, const char *glosa, int *img_ok)
 {
     int numeradas = 0, en_lista = 0, abierto = 0; /* abierto: hay un <li> o <div> sin cerrar */
     for (const char *p = glosa; *p;) {
@@ -1083,7 +1101,7 @@ static void glosa_html(Texto *t, int dic, const char *glosa)
             } else {
                 texto_poner(t, "<br>");
             }
-            renglon_html(t, dic, p + nb, l - (size_t)nb);
+            renglon_html(t, dic, p + nb, l - (size_t)nb, img_ok);
         }
         p += l + (q ? 1 : 0);
     }
@@ -1098,6 +1116,7 @@ static void agregar_a_anki(int g)
     /* Significado: las definiciones de todos los diccionarios que traen la palabra, cada bloque con
      * el nombre de su diccionario (como Yomitan) si hay más de uno activo. */
     Texto sig = {0};
+    int img_ok = 1;
     for (int k = 0; k < grupos[g].n; k++) {
         int r = grupos[g].m[k];
         if (ndics > 1 && (k == 0 || res[grupos[g].m[k - 1]].dic != res[r].dic)) {
@@ -1107,7 +1126,7 @@ static void agregar_a_anki(int g)
             texto_poner(&sig, esc);
             texto_poner(&sig, ")</i></div>");
         }
-        glosa_html(&sig, res[r].dic, entrada_de(r).glosa);
+        glosa_html(&sig, res[r].dic, entrada_de(r).glosa, &img_ok);
     }
     /* Oración: la línea con la parte encontrada en negrita, sin la basura latina de los costados
      * (subtítulos en romaji/traducción que el OCR pega al japonés). */
@@ -1156,6 +1175,7 @@ static double ptr_x, ptr_y;
 static int boton_en(Sup *s, double x, double y)
 {
     float bx = (float)(x * s->escala), by = (float)(y * s->escala);
+    if (by < recorte_y || by > (float)s->bh - POP_MARCO * (float)s->escala) return -1;
     for (int i = 0; i < nbotones; i++) {
         const Boton *b = &botones[i];
         if (bx >= b->x && bx <= b->x + b->w && by >= b->y && by <= b->y + b->h) return i;
