@@ -87,7 +87,7 @@ build/win/yomiocr.ico: yomiocr.svg tools/ico.py | build/win
 	python3 tools/ico.py $@ $(foreach n,16 24 32 48 64 256,build/win/icono-$(n).png)
 
 # Instalador (Inno Setup 6). Sin Windows, con Wine: make win-instalador ISCC="wine ~/.wine/drive_c/.../ISCC.exe"
-VERSION = 0.1.0
+VERSION = 0.1.1
 ISCC ?= ISCC.exe
 win-instalador: win
 	$(ISCC) /Q /DVersion=$(VERSION) src/win/yomiocr.iss
