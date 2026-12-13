@@ -1439,10 +1439,24 @@ static const PlatEntrada puntero = {p_enter, p_leave, p_motion, p_button, p_axis
 
 static int pausado, salir;
 
+/* La salida de la ventana de configuración va a la nuestra. */
+static void config_salida(const char *d, size_t n) { fwrite(d, 1, n, stderr); }
+/* Al cerrarla se releen los ajustes: si cambió la tecla, la vieja ya no serviría para releerlos. */
+static void config_fin(int codigo)
+{
+    (void)codigo;
+    if (ajustes_cargar() && popup_vivo) {
+        ocultar();
+        estado = INACTIVO;
+        timer(0);
+    }
+    plat_tecla_buscar(ajustes_tecla());
+}
+
 static void abrir_config(void)
 {
     const char *argv[] = {plat_ejecutable(), "-c", "-f", cfg.fuente, NULL};
-    plat_lanzar(argv);
+    if (plat_proceso(argv, config_salida, config_fin)) plat_lanzar(argv); /* ya hay una abierta (u otro proceso) */
 }
 
 static void accion_tray(int que)
@@ -1540,7 +1554,7 @@ int main(int argc, char **argv)
         else if (o == 'v') cfg.verbose = 1;
         else {
             fprintf(stderr, "uso: %s [-c] [-v] [-d dic.ydx] [-f fuente] [-t captura.ppm:x,y]\n"
-                            "  (sin opciones) queda en la bandeja; mantené Shift sobre texto japonés\n"
+                            "  (sin opciones) queda en la bandeja; mantené Shift (u otra tecla, ver -c) sobre texto japonés\n"
                             "  -c  ventana de configuración\n"
                             "  -v  tiempos de cada paso\n"
                             "  -t  prueba sin Hyprland: la imagen hace de captura y (x,y) de mouse\n", argv[0]);
@@ -1556,6 +1570,7 @@ int main(int argc, char **argv)
         return 1;
     }
     ajustes_cargar();
+    plat_tecla_buscar(ajustes_tecla());
     dic_fijo = pd;
     if (datos_ruta("deconjugator.json", ruta_reglas, sizeof ruta_reglas) ||
         modelo("meiki.text.detect.v0", "meiki.text.detect.v0.1.960x544.onnx", ruta_det, sizeof ruta_det) ||
@@ -1593,7 +1608,7 @@ int main(int argc, char **argv)
         return 1;
     }
     int hay_tray = !prueba && tray_iniciar(fuente, accion_tray) == 0;
-    fprintf(stderr, "listo: mantené Shift sobre texto japonés%s%s\n", anki_on ? " (Anki habilitado)" : "",
+    fprintf(stderr, "listo: mantené %s sobre texto japonés%s%s\n", ajustes_tecla_nombre(), anki_on ? " (Anki habilitado)" : "",
             prueba || hay_tray ? "" : " (sin bandeja)");
 
     int antes = 0, codigo = 0;
@@ -1609,6 +1624,7 @@ int main(int argc, char **argv)
         if (ahora && !antes) { /* Shift apretado: nueva captura */
             /* "|" a propósito (sin cortocircuito): tema_cargar() siempre corre para releer noctalia */
             if ((ajustes_cargar() | tema_cargar()) && popup_vivo) ocultar();
+            plat_tecla_buscar(ajustes_tecla());
             if (!dic_fijo && dics_version() != dics_ver) { /* se cambió la lista en la configuración */
                 if (popup_vivo) ocultar();
                 nres = ngrupos = 0;

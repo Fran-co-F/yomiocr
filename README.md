@@ -77,6 +77,9 @@ Y que arranque con la sesión (`yomiocr` queda en la bandeja del sistema).
 
 - **Shift apretado**: el popup sigue al mouse. **Soltar Shift**: queda fijo; «＋ Anki» agrega la
   palabra, «✓ Anki» abre las notas que ya tenés, la rueda pasa entradas. Se cierra al alejar el mouse.
+- **Tecla para buscar**: Shift por defecto; en la configuración se cambia por Ctrl, Alt o un botón
+  lateral del mouse (útil si el juego usa Shift). Se lee por evdev o, en Windows, con un hook; el
+  atajo de Hyprland es la tecla del bind, así que sin evdev hay que cambiarla también ahí.
 - **Bandeja**: clic izquierdo abre la configuración, clic del medio pausa, clic derecho abre el menú.
 - **Zona que se lee**: por defecto el OCR mira 1280×720 alrededor del mouse (lee mejor la letra
   chica); para líneas muy largas conviene «toda la pantalla». Si la pantalla no cambió desde el

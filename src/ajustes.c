@@ -23,7 +23,7 @@
 #include "utf8.h"
 
 Ajustes aj = {
-    .px_titulo = 22, .px_glosa = 15, .ancho = 460, .alto_max = 560, .max_resultados = 10, .descargar_min = 5, .zona = "1280x720", .tema = "yomiocr", .opacidad = 96, .blur = 1,
+    .tecla = "shift", .px_titulo = 22, .px_glosa = 15, .ancho = 460, .alto_max = 560, .max_resultados = 10, .descargar_min = 5, .zona = "1280x720", .tema = "yomiocr", .opacidad = 96, .blur = 1,
     .color_fondo = "#1c1c25", .color_texto = "#e3e3e8", .color_acento = "#8a8ab8",
     .anki = 0, .anki_url = "http://127.0.0.1:8765", .mazo = "Default", .modelo = "Basic",
     .c_palabra = "Front", .c_significado = "Back", .modo_imagen = "paragraph", .etiquetas = "yomiocr",
@@ -53,11 +53,15 @@ static const char *const zonas[] = {"pantalla", "1920x1080", "1280x720", "960x54
 static const char *const zonas_n[] = {"toda la pantalla", "grande (1920×1080)", "media (1280×720)", "chica (960×540)", NULL};
 static const char *const temas[] = {"yomiocr", "sistema", "propio", NULL};
 static const char *const temas_n[] = {"yomiocr", "del sistema (noctalia)", "propio", NULL};
+/* en el orden de BUSCAR_... de plat.h */
+static const char *const teclas[] = {"shift", "ctrl", "alt", "raton_atras", "raton_adelante", NULL};
+static const char *const teclas_n[] = {"Shift", "Ctrl", "Alt", "mouse: botón de atrás", "mouse: botón de adelante", NULL};
 static const char *const alcances[] = {"1", "0", NULL};
 static const char *const alcances_n[] = {"en el mazo", "en toda la colección", NULL};
 
 #define S(campo) .s = aj.campo, .cap = sizeof aj.campo
 static const Fila filas[] = {
+    {"tecla", "Tecla para buscar", "", OPCION, 0, S(tecla), .valores = teclas, .nombres = teclas_n},
     {"tam_titulo", "Letra del término", "px", NUM, 0, &aj.px_titulo, 14, 40, 1},
     {"tam_texto", "Letra de las definiciones", "px", NUM, 0, &aj.px_glosa, 10, 30, 1},
     {"ancho", "Ancho del popup", "px", NUM, 0, &aj.ancho, 300, 900, 20},
@@ -68,7 +72,7 @@ static const Fila filas[] = {
     {"tema", "Colores", "", OPCION, 0, S(tema), .valores = temas, .nombres = temas_n},
     {"opacidad", "Opacidad del fondo", "%", NUM, 0, &aj.opacidad, 50, 100, 2},
     {"blur", "Difuminar lo de atrás", "", SINO, 0, &aj.blur},
-    {"copiar_oracion", "Copiar la oración al soltar Shift", "", SINO, 0, &aj.copiar_oracion},
+    {"copiar_oracion", "Copiar la oración al soltar la tecla", "", SINO, 0, &aj.copiar_oracion},
     {"color_fondo", "Color: fondo", "", COLOR, 0, S(color_fondo)},
     {"color_texto", "Color: texto", "", COLOR, 0, S(color_texto)},
     {"color_acento", "Color: acento", "", COLOR, 0, S(color_acento)},
@@ -91,6 +95,15 @@ static const Fila filas[] = {
 };
 #undef S
 #define NFILAS (int)(sizeof filas / sizeof filas[0])
+
+int ajustes_tecla(void)
+{
+    for (int i = 0; teclas[i]; i++)
+        if (!strcmp(aj.tecla, teclas[i])) return i;
+    return 0;
+}
+
+const char *ajustes_tecla_nombre(void) { return teclas_n[ajustes_tecla()]; }
 
 const char *ajustes_ruta(void)
 {

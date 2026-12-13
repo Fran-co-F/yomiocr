@@ -8,6 +8,7 @@
 
 typedef struct {
     /* popup */
+    char tecla[16];           /* la que se mantiene para buscar: shift, ctrl, alt, raton_atras, raton_adelante */
     int px_titulo, px_glosa;  /* tamaños de letra */
     int ancho, alto_max;      /* píxeles lógicos */
     int max_resultados;
@@ -16,7 +17,7 @@ typedef struct {
     char tema[16];            /* yomiocr, sistema (noctalia) o propio (ver tema.h) */
     int opacidad;             /* del fondo del popup, en % */
     int blur;                 /* pedirle al compositor que difumine lo que queda detrás */
-    int copiar_oracion;       /* al soltar Shift, la oración (todo el párrafo) va al portapapeles */
+    int copiar_oracion;       /* al soltar la tecla, la oración (todo el párrafo) va al portapapeles */
     char color_fondo[16], color_texto[16], color_acento[16]; /* tema propio: "#rrggbb" */
     /* Anki */
     int anki;
@@ -34,6 +35,9 @@ extern Ajustes aj;
 int ajustes_cargar(void);
 int ajustes_guardar(void);
 const char *ajustes_ruta(void);
+/* aj.tecla como BUSCAR_... (plat.h), y su nombre para mostrar ("Shift", ...). */
+int ajustes_tecla(void);
+const char *ajustes_tecla_nombre(void);
 
 /* La ventana de configuración (yomiocr -c). Bloquea hasta que se cierra. */
 int ajustes_ventana(const char *fuente);

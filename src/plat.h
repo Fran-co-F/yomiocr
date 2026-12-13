@@ -101,10 +101,14 @@ int plat_monitor_en(int x, int y, Monitor *m); /* el monitor que contiene ese pu
  * el monitor entero. 0 si salió bien. */
 int capturar(const Monitor *m, int x, int y, int w, int h, Imagen *im);
 
-/* ---------- Shift global (aunque el foco esté en un juego) ---------- */
+/* ---------- la tecla para buscar, global (aunque el foco esté en un juego) ---------- */
 
-int plat_shift_iniciar(int verbose); /* 0 si hay alguna forma de leerlo */
-int plat_shift(void);
+/* Cuál: Shift (por defecto), Ctrl, Alt o un botón lateral del mouse. Se puede cambiar en cualquier
+ * momento, antes o después de plat_shift_iniciar. */
+enum { BUSCAR_SHIFT, BUSCAR_CTRL, BUSCAR_ALT, BUSCAR_RATON_ATRAS, BUSCAR_RATON_ADELANTE };
+void plat_tecla_buscar(int cual);
+int plat_shift_iniciar(int verbose); /* 0 si hay alguna forma de leerla */
+int plat_shift(void);                /* la tecla elegida está apretada */
 
 /* ---------- bandeja ---------- */
 

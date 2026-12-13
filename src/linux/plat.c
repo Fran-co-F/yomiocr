@@ -71,11 +71,25 @@ void plat_timer(int id, int primera_ms, int periodo_ms)
     timerfd_settime(timers[id] - 1, 0, &it, NULL);
 }
 
-/* ---------- Shift: atajo global de Hyprland y/o evdev ---------- */
+/* ---------- la tecla para buscar: atajo global de Hyprland y/o evdev ---------- */
 
-static int teclados[16], nteclados;
+static int teclados[16], nteclados, tecla_cual, tecla_iniciada;
 static int shift_atajo; /* estado que manda Hyprland por el atajo global */
 static void atajo(int apretado) { shift_atajo = apretado; }
+
+static void abrir_teclados(void)
+{
+    for (int i = 0; i < nteclados; i++)
+        if (teclados[i] >= 0) close(teclados[i]);
+    nteclados = tecla_abrir(teclados, 16, tecla_cual);
+}
+
+void plat_tecla_buscar(int cual)
+{
+    if (cual == tecla_cual) return;
+    tecla_cual = cual;
+    if (tecla_iniciada) abrir_teclados();
+}
 
 int plat_shift_iniciar(int verbose)
 {
@@ -83,16 +97,19 @@ int plat_shift_iniciar(int verbose)
      *   hl.bind("Shift_L", hl.dsp.global("yomiocr:buscar"), { non_consuming = true, ignore_mods = true })
      * evdev queda de respaldo, si algún teclado se puede leer. */
     int hay_atajo = wl_atajo("yomiocr", "buscar", "yomiocr: mantener para buscar", atajo) == 0;
-    nteclados = tecla_abrir(teclados, 16);
+    abrir_teclados();
+    tecla_iniciada = 1;
     if (!hay_atajo && !nteclados) {
-        fprintf(stderr, "no tengo cómo leer Shift: ni atajo global de Hyprland ni evdev\n");
+        fprintf(stderr, "no tengo cómo leer la tecla: ni atajo global de Hyprland ni evdev\n");
         return -1;
     }
-    if (verbose) fprintf(stderr, "Shift por: %s%s\n", hay_atajo ? "atajo global " : "", nteclados ? "evdev" : "");
+    if (verbose) fprintf(stderr, "tecla por: %s%s\n", hay_atajo ? "atajo global " : "", nteclados ? "evdev" : "");
     return 0;
 }
 
-int plat_shift(void) { return tecla_shift() || shift_atajo; }
+/* El atajo de Hyprland es la tecla que se haya puesto en el bind (Shift): si se eligió otra y evdev
+ * la puede leer, manda evdev; sin evdev, el atajo es lo único que hay (y se cambia en el bind). */
+int plat_shift(void) { return tecla_shift() || (shift_atajo && (tecla_cual == BUSCAR_SHIFT || !nteclados)); }
 
 /* ---------- procesos ---------- */
 

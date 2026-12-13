@@ -686,23 +686,64 @@ void plat_timer(int id, int primera_ms, int periodo_ms)
     timers[id].periodo = periodo_ms;
 }
 
-/* ---------- Shift global ---------- */
+/* ---------- la tecla para buscar, global ---------- */
 
-static HHOOK gancho;
-static int shift_izq, shift_der, shift_cambio;
+/* Hook de teclado de bajo nivel; el de mouse solo si se eligió un botón lateral (ve cada movimiento). */
+static HHOOK gancho, gancho_raton;
+static int tecla_cual, apretada[2], tecla_cambio;
+static const DWORD vks[][3] = { /* izquierda, derecha, la de GetAsyncKeyState */
+    [BUSCAR_SHIFT] = {VK_LSHIFT, VK_RSHIFT, VK_SHIFT},
+    [BUSCAR_CTRL] = {VK_LCONTROL, VK_RCONTROL, VK_CONTROL},
+    [BUSCAR_ALT] = {VK_LMENU, VK_RMENU, VK_MENU},
+    [BUSCAR_RATON_ATRAS] = {0, 0, VK_XBUTTON1},
+    [BUSCAR_RATON_ADELANTE] = {0, 0, VK_XBUTTON2},
+};
 
 static LRESULT CALLBACK teclado(int c, WPARAM wp, LPARAM lp)
 {
-    if (c == HC_ACTION) {
+    if (c == HC_ACTION && tecla_cual < BUSCAR_RATON_ATRAS) {
         const KBDLLHOOKSTRUCT *k = (const KBDLLHOOKSTRUCT *)lp;
         int abajo = !(k->flags & LLKHF_UP);
-        if (k->vkCode == VK_LSHIFT || (k->vkCode == VK_SHIFT && !(k->flags & LLKHF_EXTENDED))) shift_izq = abajo;
-        else if (k->vkCode == VK_RSHIFT) shift_der = abajo;
-        else goto sigue;
-        shift_cambio = 1;
+        DWORD vk = k->vkCode;
+        /* algunos teclados mandan la genérica: la extendida es la derecha (salvo Shift, que no la marca) */
+        if (vk == VK_SHIFT) vk = VK_LSHIFT;
+        else if (vk == VK_CONTROL) vk = k->flags & LLKHF_EXTENDED ? VK_RCONTROL : VK_LCONTROL;
+        else if (vk == VK_MENU) vk = k->flags & LLKHF_EXTENDED ? VK_RMENU : VK_LMENU;
+        if (vk == vks[tecla_cual][0]) apretada[0] = abajo, tecla_cambio = 1;
+        else if (vk == vks[tecla_cual][1]) apretada[1] = abajo, tecla_cambio = 1;
     }
-sigue:
     return CallNextHookEx(gancho, c, wp, lp);
+}
+
+static LRESULT CALLBACK raton(int c, WPARAM wp, LPARAM lp)
+{
+    if (c == HC_ACTION && (wp == WM_XBUTTONDOWN || wp == WM_XBUTTONUP)) {
+        const MSLLHOOKSTRUCT *m = (const MSLLHOOKSTRUCT *)lp;
+        int boton = HIWORD(m->mouseData) == XBUTTON1 ? BUSCAR_RATON_ATRAS : BUSCAR_RATON_ADELANTE;
+        if (boton == tecla_cual) apretada[0] = wp == WM_XBUTTONDOWN, tecla_cambio = 1;
+    }
+    return CallNextHookEx(gancho_raton, c, wp, lp);
+}
+
+static void poner_raton(void)
+{
+    int quiere = gancho && tecla_cual >= BUSCAR_RATON_ATRAS;
+    if (quiere && !gancho_raton) {
+        gancho_raton = SetWindowsHookExW(WH_MOUSE_LL, raton, inst, 0);
+        if (!gancho_raton) fprintf(stderr, "no pude poner el hook de mouse (%lu)\n", GetLastError());
+    } else if (!quiere && gancho_raton) {
+        UnhookWindowsHookEx(gancho_raton);
+        gancho_raton = NULL;
+    }
+}
+
+void plat_tecla_buscar(int cual)
+{
+    if (cual < 0 || cual > BUSCAR_RATON_ADELANTE) cual = BUSCAR_SHIFT;
+    if (cual == tecla_cual) return;
+    tecla_cual = cual;
+    apretada[0] = apretada[1] = 0;
+    poner_raton();
 }
 
 int plat_shift_iniciar(int verbose)
@@ -712,11 +753,12 @@ int plat_shift_iniciar(int verbose)
         fprintf(stderr, "no pude poner el hook de teclado (%lu)\n", GetLastError());
         return -1;
     }
-    if (verbose) fprintf(stderr, "Shift: hook de teclado de bajo nivel\n");
+    poner_raton();
+    if (verbose) fprintf(stderr, "tecla: hook de bajo nivel\n");
     return 0;
 }
 
-int plat_shift(void) { return shift_izq || shift_der; }
+int plat_shift(void) { return apretada[0] || apretada[1]; }
 
 /* ---------- procesos ---------- */
 
@@ -980,7 +1022,7 @@ int plat_esperar(int max_ms)
     if (pidio_salir || elegido || hijo.codigo_falso) espera = 0;
     MsgWaitForMultipleObjectsEx(1, &despertar, espera, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 
-    shift_cambio = 0;
+    tecla_cambio = 0;
     MSG m;
     while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) { /* acá también corre el hook de teclado */
         TranslateMessage(&m);
@@ -988,7 +1030,8 @@ int plat_esperar(int max_ms)
     }
     /* Si el hook se perdió algo (Windows lo saca si tarda, o el foco está en un programa con más
      * privilegios), lo que diga el estado del teclado. */
-    if (!shift_cambio && gancho && plat_shift() && !(GetAsyncKeyState(VK_SHIFT) & 0x8000)) shift_izq = shift_der = 0;
+    if (!tecla_cambio && gancho && plat_shift() && !(GetAsyncKeyState((int)vks[tecla_cual][2]) & 0x8000))
+        apretada[0] = apretada[1] = 0;
 
     if (elegido) {
         char *r = elegido;
