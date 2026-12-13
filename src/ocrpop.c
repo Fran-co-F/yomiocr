@@ -1611,7 +1611,8 @@ int main(int argc, char **argv)
     fprintf(stderr, "listo: mantené %s sobre texto japonés%s%s\n", ajustes_tecla_nombre(), anki_on ? " (Anki habilitado)" : "",
             prueba || hay_tray ? "" : " (sin bandeja)");
 
-    int antes = 0, codigo = 0;
+    int antes = 0, codigo = 0, doble = 0;
+    double soltada = -1e9; /* cuándo se soltó la tecla la última vez */
     while (!salir) {
         int r = plat_esperar(-1);
         if (r < 0) {
@@ -1622,6 +1623,8 @@ int main(int argc, char **argv)
         if (r & (1 << T_DESCARGA)) descargar_ocr();
         int ahora = !pausado && plat_shift();
         if (ahora && !antes) { /* Shift apretado: nueva captura */
+            /* popup solo con la tecla apretada: dos toques seguidos lo dejan fijo (para Anki) */
+            doble = ms() - soltada < 400;
             /* "|" a propósito (sin cortocircuito): tema_cargar() siempre corre para releer noctalia */
             if ((ajustes_cargar() | tema_cargar()) && popup_vivo) ocultar();
             plat_tecla_buscar(ajustes_tecla());
@@ -1636,8 +1639,10 @@ int main(int argc, char **argv)
             programar_descarga();
             timer(1);
         } else if (!ahora && antes && estado == ESCANEANDO) { /* soltado: fijar o terminar */
-            if (popup_vivo) fijar();
+            soltada = ms();
+            if (popup_vivo && (!aj.solo_apretada || doble)) fijar();
             else {
+                if (popup_vivo && aj.copiar_oracion) copiar_oracion();
                 ocultar();
                 estado = INACTIVO;
                 timer(0);

@@ -72,6 +72,7 @@ static const Fila filas[] = {
     {"tema", "Colores", "", OPCION, 0, S(tema), .valores = temas, .nombres = temas_n},
     {"opacidad", "Opacidad del fondo", "%", NUM, 0, &aj.opacidad, 50, 100, 2},
     {"blur", "Difuminar lo de atrás", "", SINO, 0, &aj.blur},
+    {"solo_apretada", "Solo con la tecla apretada", "", SINO, 0, &aj.solo_apretada},
     {"copiar_oracion", "Copiar la oración al soltar la tecla", "", SINO, 0, &aj.copiar_oracion},
     {"color_fondo", "Color: fondo", "", COLOR, 0, S(color_fondo)},
     {"color_texto", "Color: texto", "", COLOR, 0, S(color_texto)},
