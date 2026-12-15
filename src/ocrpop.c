@@ -97,7 +97,7 @@ static Linea lineas[64];
 static int nlineas;
 
 static int hit_linea = -1, hit_car = -1; /* carácter bajo el mouse */
-static char texto_linea[OCR_MAX_CARS * 4 + 1];
+static char texto_linea[OCR_MAX_CARS * 8 + 1]; /* el renglón y, a veces, el siguiente (ver seguir_mouse) */
 static int offs[OCR_MAX_CARS + 1];        /* offset en bytes de cada carácter dentro de texto_linea */
 
 /* Resultados de la búsqueda, y agrupados como en Yomitan: una palabra (término + lectura) con las
@@ -908,6 +908,11 @@ static int buscar_car(int x, int y, int *li, int *ci)
     return 0;
 }
 
+static int cierra_oracion(const Linea *l);
+static int abre_oracion(const Linea *l);
+static int renglon_siguiente(int a);
+static void texto_renglon(int i, char *o, size_t cap, size_t *n);
+
 /* (cx, cy): cursor en coordenadas lógicas globales, como las da Hyprland. */
 static void seguir_mouse(int cx, int cy)
 {
@@ -937,6 +942,17 @@ static void seguir_mouse(int cx, int cy)
     }
     offs[l->ncar] = k;
     texto_linea[k] = 0;
+    /* Cerca del final del renglón, una palabra puede seguir en el de abajo (ベッ|ド): se le suma el
+     * renglón siguiente del párrafo, salvo que este cierre la oración o el otro abra un diálogo. Lo
+     * sumado queda después de offs[ncar], fuera de los caracteres del renglón. */
+    int sig;
+    if (l->ncar - ci <= 16 && !cierra_oracion(l) && (sig = renglon_siguiente(li)) >= 0) {
+        if (!lineas[sig].reconocida) ocr_reconocer(ocr, &captura, &lineas[sig]);
+        if (!abre_oracion(&lineas[sig])) {
+            size_t n = (size_t)k;
+            texto_renglon(sig, texto_linea, sizeof texto_linea, &n);
+        }
+    }
     if (!es_japones(l->car[ci].cp)) {
         nres = ngrupos = 0;
         ocultar();
@@ -946,8 +962,8 @@ static void seguir_mouse(int cx, int cy)
     nres = buscar(dics, ndics, dc, texto_linea + offs[ci], res, MAX_RES);
     agrupar();
     if (cfg.verbose)
-        fprintf(stderr, "búsqueda \"%s\": %.2f ms, %d resultados en %d palabras\n", texto_linea + offs[ci], ms() - t, nres,
-                ngrupos);
+        fprintf(stderr, "búsqueda \"%s\": %.2f ms, %d resultados en %d palabras%s%s\n", texto_linea + offs[ci], ms() - t,
+                nres, ngrupos, ngrupos ? ", la primera: " : "", ngrupos ? palabra(0).termino : "");
     desp = 0;
     memset(anki_estado, 0, sizeof anki_estado);
     anki_msg[0] = 0;
@@ -1307,6 +1323,7 @@ static void agregar_a_anki(int g)
     char antes[1024], medio[512], despues[1024], oracion[3000];
     int ini = offs[hit_car], fin = ini + res[i].largo, desde, hasta;
     recortar_oracion(ini, fin, &desde, &hasta);
+    if (hasta < fin) hasta = fin; /* la palabra siguió en el renglón de abajo (ver seguir_mouse) */
     html_escapar(texto_linea + desde, (size_t)(ini - desde), antes, sizeof antes);
     html_escapar(texto_linea + ini, (size_t)(fin - ini), medio, sizeof medio);
     html_escapar(texto_linea + fin, (size_t)(hasta - fin), despues, sizeof despues);
