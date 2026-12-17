@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/timerfd.h>
@@ -74,6 +75,7 @@ void plat_timer(int id, int primera_ms, int periodo_ms)
 /* ---------- la tecla para buscar: atajo global de Hyprland y/o evdev ---------- */
 
 static int teclados[16], nteclados, tecla_cual, tecla_iniciada;
+static int vigia = -1; /* inotify sobre /dev/input: teclados y mouse que se conectan después */
 static int shift_atajo; /* estado que manda Hyprland por el atajo global */
 static void atajo(int apretado) { shift_atajo = apretado; }
 
@@ -99,6 +101,12 @@ int plat_shift_iniciar(int verbose)
     int hay_atajo = wl_atajo("yomiocr", "buscar", "yomiocr: mantener para buscar", atajo) == 0;
     abrir_teclados();
     tecla_iniciada = 1;
+    /* Un mouse inalámbrico que se reconecta o un teclado bluetooth aparecen como un event* nuevo; udev
+     * le pone los permisos un momento después (IN_ATTRIB), y ahí se puede abrir. */
+    if ((vigia = inotify_init1(IN_NONBLOCK | IN_CLOEXEC)) >= 0 && inotify_add_watch(vigia, "/dev/input", IN_CREATE | IN_ATTRIB) < 0) {
+        close(vigia);
+        vigia = -1;
+    }
     if (!hay_atajo && !nteclados) {
         fprintf(stderr, "no tengo cómo leer la tecla: ni atajo global de Hyprland ni evdev\n");
         return -1;
@@ -208,12 +216,13 @@ int plat_esperar(int max_ms)
         }
         ev_wl |= POLLOUT; /* socket lleno: despertar cuando se pueda seguir mandando */
     }
-    enum { F_WL, F_TRAY, F_PORTAL, F_HIJO, F_TIMERS, F_TECLAS = F_TIMERS + MAX_TIMERS };
+    enum { F_WL, F_TRAY, F_PORTAL, F_HIJO, F_VIGIA, F_TIMERS, F_TECLAS = F_TIMERS + MAX_TIMERS };
     struct pollfd pf[F_TECLAS + 16];
     pf[F_WL] = (struct pollfd){wl_display_get_fd(d), ev_wl, 0};
     pf[F_TRAY] = (struct pollfd){tray_fd(), tray_eventos(), 0}; /* fd < 0: poll lo ignora */
     pf[F_PORTAL] = (struct pollfd){portal_fd(), portal_eventos(), 0};
     pf[F_HIJO] = (struct pollfd){hijo_fd, POLLIN, 0};
+    pf[F_VIGIA] = (struct pollfd){vigia, POLLIN, 0};
     for (int i = 0; i < MAX_TIMERS; i++) pf[F_TIMERS + i] = (struct pollfd){timers[i] - 1, POLLIN, 0};
     for (int i = 0; i < nteclados; i++) pf[F_TECLAS + i] = (struct pollfd){teclados[i], POLLIN, 0};
     int r = poll(pf, (nfds_t)(F_TECLAS + nteclados), max_ms);
@@ -239,6 +248,17 @@ int plat_esperar(int max_ms)
             teclados[i] = -1;
             tecla_soltar();
         }
+    }
+    if (pf[F_VIGIA].revents & POLLIN) { /* ¿apareció un dispositivo? reabrir todos, una sola vez */
+        char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
+        ssize_t n;
+        int nuevo = 0;
+        while ((n = read(vigia, buf, sizeof buf)) > 0)
+            for (char *p = buf; p < buf + n; p += sizeof(struct inotify_event) + ((struct inotify_event *)p)->len) {
+                const struct inotify_event *ev = (const struct inotify_event *)p;
+                if (ev->len && !strncmp(ev->name, "event", 5)) nuevo = 1;
+            }
+        if (nuevo) abrir_teclados();
     }
     for (int i = 0; i < MAX_TIMERS; i++)
         if (pf[F_TIMERS + i].revents & POLLIN) {
