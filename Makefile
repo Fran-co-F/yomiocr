@@ -89,7 +89,8 @@ build/win/yomiocr.ico: yomiocr.svg tools/ico.py | build/win
 	python3 tools/ico.py $@ $(foreach n,16 24 32 48 64 256,build/win/icono-$(n).png)
 
 # Instalador (Inno Setup 6). Sin Windows, con Wine: make win-instalador ISCC="wine ~/.wine/drive_c/.../ISCC.exe"
-VERSION = 0.1.1
+VERSION = 0.2.0
+MODELOS_MEIKI = meiki.text.detect.v0.1.960x544.onnx meiki.text.rec.v0.960x32.onnx meiki.text.rec.v0.vertical.32x480.onnx
 ISCC ?= ISCC.exe
 win-instalador: win
 	$(ISCC) /Q /DVersion=$(VERSION) src/win/yomiocr.iss
@@ -107,7 +108,10 @@ $(WIN_DIST)/yomiocr.exe: $(WIN_SRC) src/*.h src/win/LICENCIAS.txt build/win/recu
 	cp LICENSE $(WIN_DIST)/licencias/yomiocr-LICENSE.txt
 	cp src/win/LICENCIAS.txt $(WIN_DIST)/licencias/LEEME.txt
 	if [ -f data/jitendex.ydx ]; then cp data/jitendex.ydx $(WIN_DIST)/data/; fi
-	for m in $(wildcard $(DATOS)/modelos/*.onnx $(HOME)/.cache/huggingface/hub/models--rtr46--*/snapshots/*/*.onnx); do \
+	# solo los de meikiocr: los de mida + VOCR6 (si se bajaron con make modelos-mida) no se reparten
+	rm -f $(WIN_DIST)/data/modelos/*.onnx
+	for m in $(wildcard $(addprefix $(DATOS)/modelos/,$(MODELOS_MEIKI)) \
+	  $(addprefix $(HOME)/.cache/huggingface/hub/models--rtr46--*/snapshots/*/,$(MODELOS_MEIKI))); do \
 	  cp -u $$m $(WIN_DIST)/data/modelos/; done
 	@echo "listo: $(WIN_DIST)/ (copiá la carpeta entera a Windows y corré yomiocr.exe)"
 
