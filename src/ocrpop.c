@@ -91,6 +91,19 @@ enum { INACTIVO, ESCANEANDO, FIJO } estado;
 static Imagen captura;       /* lo que lee el OCR: la zona (o el monitor entero), en resolución física */
 static Imagen pantalla;      /* el monitor entero al apretar la tecla: la imagen "pantalla" de Anki */
 static int pantalla_es_captura; /* sin zona: las dos son la misma imagen y pantalla queda vacía */
+static int pantalla_vigente;    /* pantalla ya tiene la captura diferida de esta búsqueda (ver imagen_entera) */
+
+/* El monitor entero de la última búsqueda: la captura misma si no hubo zona, o la diferida convertida
+ * ahora (la primera vez que se pide). NULL si no hay. */
+static const Imagen *imagen_entera(void)
+{
+    if (pantalla_es_captura) return captura.rgb ? &captura : NULL;
+    if (!pantalla_vigente) {
+        if (capturar_entera(&pantalla)) return captura.rgb ? &captura : NULL;
+        pantalla_vigente = 1;
+    }
+    return &pantalla;
+}
 static Monitor mon;          /* monitor capturado */
 static int cap_ox, cap_oy;   /* dónde empieza la captura dentro del monitor (píxeles físicos) */
 static int cache_valida;     /* 1 si lineas[] corresponde a hash_ant/ox_ant/oy_ant/mon_ant */
@@ -211,6 +224,8 @@ static void descargar_ocr(void)
     imagen_liberar(&captura);
     imagen_liberar(&pantalla);
     captura.w = captura.h = pantalla.w = pantalla.h = 0;
+    pantalla_vigente = 0;
+    capturar_liberar();                    /* y los buffers de captura que se guardan entre búsquedas */
     captura_gen++;
     nlineas = 0; /* las líneas eran de una captura vieja */
     cache_valida = 0;
@@ -588,11 +603,14 @@ static void caja(float *v, int n, int paso, int r, float *tmp)
 /* Arma (si cambió algo) el fondo difuminado para el popup en (x, y, w, h). */
 static void armar_fondo(int x, int y, int w, int h)
 {
-    const Imagen *src = !pantalla_es_captura && pantalla.rgb ? &pantalla : &captura;
-    int ox = src == &pantalla ? 0 : cap_ox, oy = src == &pantalla ? 0 : cap_oy;
-    if (!src->rgb || src->w <= 0 || src->h <= 0) return;
     if (fondo.gen == captura_gen && fondo.x == x && fondo.y == y && fondo.w == w && fondo.h == h) return;
     double t = ms(), e = mon.escala;
+    /* si el popup cae dentro de la zona alcanza con la captura; si no, el monitor entero */
+    int dentro = (int)(x * e) >= cap_ox && (int)(y * e) >= cap_oy && (int)((x + w) * e + 1) <= cap_ox + captura.w &&
+                 (int)((y + h) * e + 1) <= cap_oy + captura.h;
+    const Imagen *src = dentro && captura.rgb ? &captura : imagen_entera();
+    if (!src || !src->rgb || src->w <= 0 || src->h <= 0) return;
+    int ox = src == &pantalla ? 0 : cap_ox, oy = src == &pantalla ? 0 : cap_oy;
     /* achicar de a f×f píxeles físicos (unos 4 lógicos) y difuminar lo chico: barato y suave al estirarlo */
     int f = (int)(4 * e + .5), X0 = (int)(x * e + .5) - ox, Y0 = (int)(y * e + .5) - oy;
     if (f < 2) f = 2;
@@ -832,42 +850,28 @@ static void escanear(void)
         pantalla.w = pantalla.h = 0;
         pantalla_es_captura = 1;
     } else {
-        /* Anki pide pantalla entera además de la zona: capturamos el monitor y recortamos en memoria. */
-        if (capturar(&mon, 0, 0, 0, 0, &pantalla)) {
+        /* Anki pide la pantalla entera además de la zona: se captura el monitor, pero a RGB pasa solo
+         * la zona; el resto se convierte si de verdad se agrega una nota (imagen_entera). */
+        cap_ox = (int)(zx * mon.escala + .5);
+        cap_oy = (int)(zy * mon.escala + .5);
+        int w = (int)(zw * mon.escala + .5);
+        int h = (int)(zh * mon.escala + .5);
+        if (cap_ox + w > mon.w) w = mon.w - cap_ox;
+        if (cap_oy + h > mon.h) h = mon.h - cap_oy;
+        int r = w < 32 || h < 32 ? capturar(&mon, 0, 0, 0, 0, &captura) : capturar_diferida(&mon, cap_ox, cap_oy, w, h, &captura);
+        if (r) {
             fprintf(stderr, "no se pudo capturar la pantalla\n");
             nlineas = 0;
             cache_valida = 0;
             return;
         }
-        cap_ox = (int)(zx * mon.escala + .5);
-        cap_oy = (int)(zy * mon.escala + .5);
-        int w = (int)(zw * mon.escala + .5);
-        int h = (int)(zh * mon.escala + .5);
-        if (cap_ox + w > pantalla.w) w = pantalla.w - cap_ox;
-        if (cap_oy + h > pantalla.h) h = pantalla.h - cap_oy;
         if (w < 32 || h < 32) {
-            Imagen t = captura;
-            captura = pantalla;
-            pantalla = t;
             cap_ox = cap_oy = 0;
             pantalla_es_captura = 1;
         } else {
-            if (captura.w != w || captura.h != h || !captura.rgb) {
-                imagen_liberar(&captura);
-                captura.rgb = malloc((size_t)w * (size_t)h * 3);
-                if (!captura.rgb) {
-                    nlineas = 0;
-                    cache_valida = 0;
-                    return;
-                }
-                captura.w = w;
-                captura.h = h;
-            }
-            for (int y = 0; y < h; y++)
-                memcpy(captura.rgb + (size_t)y * (size_t)w * 3,
-                       pantalla.rgb + ((size_t)(cap_oy + y) * (size_t)pantalla.w + (size_t)cap_ox) * 3, (size_t)w * 3);
             pantalla_es_captura = 0;
         }
+        pantalla_vigente = 0;
     }
     captura_gen++;
     double t1 = ms();
@@ -1352,7 +1356,7 @@ static void agregar_a_anki(int g)
                 memcpy(par.rgb + (size_t)(y - y0) * (size_t)par.w * 3,
                        captura.rgb + ((size_t)y * (size_t)captura.w + (size_t)x0) * 3, (size_t)par.w * 3);
     }
-    const Imagen *entera = !pantalla_es_captura && pantalla.rgb ? &pantalla : captura.rgb ? &captura : NULL;
+    const Imagen *entera = imagen_entera();
     NotaAnki nota = {en.termino, en.lectura, sig.s ? sig.s : "", oracion, entera, par.rgb ? &par : NULL};
     char err[512] = "";
     long long id = anki_agregar(&nota, err, sizeof err);

@@ -100,6 +100,12 @@ int plat_monitor_en(int x, int y, Monitor *m); /* el monitor que contiene ese pu
 /* La zona (x, y, w, h) del monitor (lógica, relativa al monitor) en resolución física. Con w <= 0,
  * el monitor entero. 0 si salió bien. */
 int capturar(const Monitor *m, int x, int y, int w, int h, Imagen *im);
+/* El monitor entero, pero a RGB solo la zona (x, y, w, h en píxeles físicos): el resto queda
+ * guardado y capturar_entera() lo convierte recién si hace falta (la imagen de Anki). La zona se
+ * recorta a lo que entre en el monitor. 0 si salió bien. */
+int capturar_diferida(const Monitor *m, int x, int y, int w, int h, Imagen *zona);
+int capturar_entera(Imagen *im); /* la última captura diferida, entera; -1 si no hay */
+void capturar_liberar(void);     /* suelta los buffers que se guardan entre capturas */
 
 /* ---------- la tecla para buscar, global (aunque el foco esté en un juego) ---------- */
 

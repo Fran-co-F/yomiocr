@@ -247,3 +247,51 @@ int capturar(const Monitor *m, int x, int y, int w, int h, Imagen *im)
             m->nombre, m->w, m->h, GetLastError());
     return -1;
 }
+
+/* Sin cruda que guardar: el monitor entero se convierte de una (DXGI ya lo da en memoria) y se
+ * recorta la zona. capturar_entera devuelve esa misma imagen. */
+static Imagen entera;
+static int hay_entera;
+
+int capturar_diferida(const Monitor *m, int x, int y, int w, int h, Imagen *zona)
+{
+    hay_entera = 0;
+    if (capturar(m, 0, 0, 0, 0, &entera)) return -1;
+    if (x + w > entera.w) w = entera.w - x;
+    if (y + h > entera.h) h = entera.h - y;
+    if (x < 0 || y < 0 || w <= 0 || h <= 0) return -1;
+    if (!zona->rgb || zona->w != w || zona->h != h) {
+        uint8_t *b = malloc((size_t)w * (size_t)h * 3);
+        if (!b) return -1;
+        free(zona->rgb);
+        zona->rgb = b;
+        zona->w = w;
+        zona->h = h;
+    }
+    for (int f = 0; f < h; f++)
+        memcpy(zona->rgb + (size_t)f * (size_t)w * 3, entera.rgb + ((size_t)(y + f) * (size_t)entera.w + (size_t)x) * 3,
+               (size_t)w * 3);
+    hay_entera = 1;
+    return 0;
+}
+
+int capturar_entera(Imagen *im)
+{
+    if (!hay_entera) return -1;
+    if (!im->rgb || im->w != entera.w || im->h != entera.h) {
+        uint8_t *b = malloc((size_t)entera.w * (size_t)entera.h * 3);
+        if (!b) return -1;
+        free(im->rgb);
+        im->rgb = b;
+        im->w = entera.w;
+        im->h = entera.h;
+    }
+    memcpy(im->rgb, entera.rgb, (size_t)entera.w * (size_t)entera.h * 3);
+    return 0;
+}
+
+void capturar_liberar(void)
+{
+    imagen_liberar(&entera);
+    hay_entera = 0;
+}
