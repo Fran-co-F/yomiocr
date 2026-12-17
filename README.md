@@ -75,14 +75,18 @@ Y que arranque con la sesión (`yomiocr` queda en la bandeja del sistema).
     yomiocr -c         # ventana de configuración (~/.config/yomiocr/config.ini)
     yomiocr -t captura.ppm:x,y   # prueba sin Hyprland: la imagen hace de pantalla, (x,y) de mouse
 
-- **Shift apretado**: el popup sigue al mouse. **Soltar Shift**: queda fijo; «＋ Anki» agrega la
-  palabra, «✓ Anki» abre las notas que ya tenés, la rueda pasa entradas. Se cierra al alejar el mouse.
+- **Tecla apretada**: el popup sigue al mouse. **Soltarla**: queda fijo; «＋ Anki» agrega la
+  palabra, «✓ Anki» abre las notas que ya tenés, la rueda pasa entradas. Se cierra al alejar el
+  mouse, o solo a los 4 s si no entrás al popup (para consultas rápidas sin tocar el mouse). Entrar
+  lo frena; salir lo vuelve a poner. Se cambia en «Cerrar el popup fijo tras» (0 = nunca).
 - **Tecla para buscar**: Shift por defecto; en la configuración se cambia por Ctrl, Alt o un botón
   lateral del mouse (útil si el juego usa Shift). Se lee por evdev o, en Windows, con un hook; el
   atajo de Hyprland es la tecla del bind, así que sin evdev hay que cambiarla también ahí.
 - **Solo con la tecla apretada**: el popup se cierra al soltar la tecla en vez de quedar fijo. Para
-  dejarlo fijo (y usar Anki), dos toques seguidos: apretar, soltar y volver a apretar enseguida.
-- **Bandeja**: clic izquierdo abre la configuración, clic del medio pausa, clic derecho abre el menú.
+  dejarlo fijo (y usar Anki), dos toques seguidos: apretar, soltar y volver a apretar enseguida
+  (así fijado no se cierra solo).
+- **Bandeja**: al pasarle el mouse dice qué tecla está elegida; clic izquierdo abre la configuración,
+  clic del medio pausa, clic derecho abre el menú.
 - **Zona que se lee**: por defecto el OCR mira 1280×720 alrededor del mouse (lee mejor la letra
   chica); para líneas muy largas conviene «toda la pantalla». Si la pantalla no cambió desde la
   búsqueda anterior, no se vuelve a detectar.

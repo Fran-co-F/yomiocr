@@ -5,9 +5,9 @@
  * La tecla para buscar es Shift salvo que se elija otra (Ctrl, Alt o un botón lateral del mouse).
  *   Tecla apretada  -> captura el monitor (screencopy), detecta líneas (OCR), y mientras la mantenés
  *                      busca la palabra bajo el mouse y muestra el popup al lado.
- *   Soltar Shift    -> el popup queda quieto y se vuelve clickeable: "＋ Anki" agrega la nota,
- *                      "✓ Anki" abre las que ya tenés; la rueda pasa entradas. Se cierra al salir
- *                      del popup o al alejar el mouse.
+ *   Soltar la tecla -> el popup queda quieto y se vuelve clickeable: "＋ Anki" agrega la nota,
+ *                      "✓ Anki" abre las que ya tenés; la rueda pasa entradas. Se cierra al alejar
+ *                      el mouse, o solo tras unos segundos si no entrás (aj.cerrar_seg).
  *
  * Un solo hilo: plat_esperar() (en Linux, poll sobre Wayland, evdev y timers) y un timer de 60 Hz
  * que solo corre mientras hay algo que seguir. En reposo no consume CPU, y tras unos minutos sin
@@ -168,12 +168,19 @@ static Boton botones[16];
 static int nbotones;
 
 static int prueba;
-enum { T_SEGUIR, T_DESCARGA }; /* timers */
+enum { T_SEGUIR, T_DESCARGA, T_CERRAR }; /* timers */
 
 static double ms(void) { return plat_ms(); }
 
-/* El de 60 Hz que sigue al mouse mientras hay popup o Shift. */
+/* El que sigue al mouse: 60 Hz mientras se busca; con el popup fijo solo hay que ver si el mouse se
+ * alejó, y alcanza con 20 Hz (en Linux cada vuelta es un pedido a Hyprland). */
 static void timer(int activo) { plat_timer(T_SEGUIR, activo ? 16 : 0, activo ? 16 : 0); }
+static void timer_fijo(void) { plat_timer(T_SEGUIR, 50, 50); }
+
+/* Cierre solo del popup fijo: corre mientras el mouse no está adentro (entrar lo para, salir lo
+ * vuelve a poner). No para el que se fijó a propósito con dos toques. */
+static int cierre_auto;
+static void cierre(int poner) { plat_timer(T_CERRAR, poner && cierre_auto && aj.cerrar_seg > 0 ? aj.cerrar_seg * 1000 : 0, 0); }
 
 /* ---------- modelos bajo demanda ---------- */
 
@@ -680,6 +687,8 @@ static void ocultar(void)
     sup_destruir(&popup);
     popup_vivo = 0;
     popup_dentro = 0;
+    cierre_auto = 0;
+    cierre(0);
 }
 
 /* Muestra/actualiza el popup al lado del carácter (cx0, cy0)-(cx1, cy1), en píxeles de la captura. */
@@ -1390,12 +1399,14 @@ static void p_enter(Sup *s, double x, double y)
     ptr_x = x;
     ptr_y = y;
     popup_dentro = 1;
+    cierre(0);
     actualizar_encima(s);
 }
 /* Salir del popup no lo cierra de golpe: lo cierra el timer si el mouse se aleja (ver main). */
 static void p_leave(Sup *s)
 {
     popup_dentro = 0;
+    cierre(1);
     if (encima >= 0) {
         encima = -1;
         sup_pintar(s);
@@ -1648,6 +1659,11 @@ int main(int argc, char **argv)
         }
         if (r & PLAT_SALIR) break;
         if (r & (1 << T_DESCARGA)) descargar_ocr();
+        if ((r & (1 << T_CERRAR)) && estado == FIJO && !popup_dentro) {
+            ocultar();
+            estado = INACTIVO;
+            timer(0);
+        }
         int ahora = !pausado && plat_shift();
         if (ahora && !antes) { /* tecla apretada: nueva captura */
             /* popup solo con la tecla apretada: dos toques seguidos lo dejan fijo (para Anki) */
@@ -1667,8 +1683,12 @@ int main(int argc, char **argv)
             timer(1);
         } else if (!ahora && antes && estado == ESCANEANDO) { /* soltado: fijar o terminar */
             soltada = ms();
-            if (popup_vivo && (!aj.solo_apretada || doble)) fijar();
-            else {
+            if (popup_vivo && (!aj.solo_apretada || doble)) {
+                fijar();
+                timer_fijo();
+                cierre_auto = !aj.solo_apretada;
+                if (!popup_dentro) cierre(1);
+            } else {
                 if (popup_vivo && aj.copiar_oracion) copiar_oracion();
                 ocultar();
                 estado = INACTIVO;
