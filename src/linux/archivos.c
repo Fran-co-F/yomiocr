@@ -57,6 +57,8 @@ const char *plat_dir_datos(void)
 }
 
 /* Una sola instancia: dos registrarían el mismo atajo y Hyprland cerraría la segunda. */
+static int instancia_fd = -1; /* el lock de "yomiocr" */
+
 int plat_una_instancia(const char *nombre)
 {
     char r[PATH_MAX];
@@ -68,7 +70,20 @@ int plat_una_instancia(const char *nombre)
         close(fd);
         return -1;
     }
+    if (!strcmp(nombre, "yomiocr")) instancia_fd = fd;
     return 0; /* el fd queda abierto: el lock dura mientras viva el proceso */
+}
+
+void plat_soltar_instancia(void)
+{
+    if (instancia_fd >= 0) close(instancia_fd);
+    instancia_fd = -1;
+}
+
+const char *plat_dir_temp(void)
+{
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    return rt && rt[0] ? rt : "/tmp";
 }
 
 const void *plat_mapear(const char *ruta, size_t *tam)

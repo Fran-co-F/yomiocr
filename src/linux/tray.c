@@ -116,8 +116,12 @@ typedef struct {
     const char *etiqueta; /* NULL = separador */
 } Item;
 
+static char actualizacion[96]; /* el ítem de actualizar ("" = no está) */
+
 static Item items(int i)
 {
+    if (actualizacion[0] && i == 0) return (Item){TRAY_ACTUALIZAR, actualizacion};
+    if (actualizacion[0]) i--;
     switch (i) {
     case 0: return (Item){TRAY_CONFIG, "Configuración…"};
     case 1: return (Item){TRAY_PAUSA, pausado ? "Reanudar" : "Pausar"};
@@ -125,7 +129,7 @@ static Item items(int i)
     default: return (Item){TRAY_SALIR, "Salir"};
     }
 }
-#define NITEMS 4
+#define NITEMS (actualizacion[0] ? 5 : 4)
 
 static int prop_sv(sd_bus_message *m, const char *k, const char *tipo, ...)
 {
@@ -375,6 +379,27 @@ void tray_ayuda(const char *texto)
     if (!bus) return;
     sd_bus_emit_signal(bus, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "NewToolTip", NULL);
     tray_procesar();
+}
+
+static void menu_cambio(void)
+{
+    if (!bus) return;
+    revision++;
+    sd_bus_emit_signal(bus, "/MenuBar", "com.canonical.dbusmenu", "LayoutUpdated", "ui", revision, 0);
+    tray_procesar();
+}
+
+void tray_actualizacion(const char *etiqueta)
+{
+    snprintf(actualizacion, sizeof actualizacion, "%s", etiqueta ? etiqueta : "");
+    menu_cambio();
+}
+
+/* La bandeja SNI no tiene globos: notify-send (libnotify), si está. */
+void tray_aviso(const char *titulo, const char *texto)
+{
+    const char *argv[] = {"notify-send", "-a", "yomiocr", "-i", "yomiocr", "--", titulo, texto, NULL};
+    plat_lanzar(argv);
 }
 
 void tray_cerrar(void)

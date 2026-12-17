@@ -23,7 +23,7 @@
 #include "utf8.h"
 
 Ajustes aj = {
-    .tecla = "shift", .px_titulo = 22, .px_glosa = 15, .ancho = 460, .alto_max = 560, .max_resultados = 10, .descargar_min = 5, .cerrar_seg = 4, .motor_ocr = "meikiocr", .zona = "1280x720", .tema = "yomiocr", .opacidad = 96, .blur = 1, .resaltar = 1,
+    .tecla = "shift", .px_titulo = 22, .px_glosa = 15, .ancho = 460, .alto_max = 560, .max_resultados = 10, .descargar_min = 5, .cerrar_seg = 4, .motor_ocr = "meikiocr", .actualizar = "instalar", .zona = "1280x720", .tema = "yomiocr", .opacidad = 96, .blur = 1, .resaltar = 1,
     .color_fondo = "#1c1c25", .color_texto = "#e3e3e8", .color_acento = "#8a8ab8",
     .anki = 0, .anki_url = "http://127.0.0.1:8765", .mazo = "Default", .modelo = "Basic",
     .c_palabra = "Front", .c_significado = "Back", .modo_imagen = "paragraph", .etiquetas = "yomiocr",
@@ -59,6 +59,13 @@ static const char *const teclas[] = {"shift", "ctrl", "alt", "raton_atras", "rat
 static const char *const teclas_n[] = {"Shift", "Ctrl", "Alt", "mouse: botón de atrás", "mouse: botón de adelante", NULL};
 static const char *const motores[] = {"meikiocr", "mida", NULL};
 static const char *const motores_n[] = {"meikiocr", "mida + VOCR6", NULL};
+#ifdef _WIN32
+static const char *const actualizaciones[] = {"instalar", "avisar", "no", NULL};
+static const char *const actualizaciones_n[] = {"instalarlas solas", "solo avisar", "no buscar", NULL};
+#else /* en Linux no se instala nada: avisa (y el menú abre la página del release) */
+static const char *const actualizaciones[] = {"instalar", "no", NULL};
+static const char *const actualizaciones_n[] = {"avisar", "no buscar", NULL};
+#endif
 static const char *const alcances[] = {"1", "0", NULL};
 static const char *const alcances_n[] = {"en el mazo", "en toda la colección", NULL};
 
@@ -86,6 +93,8 @@ static const Fila filas[] = {
     {"motor_ocr", "Motor", "", OPCION, P_OCR, S(motor_ocr), .valores = motores, .nombres = motores_n},
     {"ocr_gpu", "Detección en la GPU", "", SINO, P_OCR, &aj.ocr_gpu},
     {"hilos_ocr", "Hilos en la CPU", "", NUM, P_OCR, &aj.hilos_ocr, 0, 32, 1},
+    {"actualizar", "Versiones nuevas", "", OPCION, P_OCR, S(actualizar), .valores = actualizaciones,
+     .nombres = actualizaciones_n},
 
     {"anki", "Botones de Anki", "", SINO, 1, &aj.anki},
     {"anki_url", "AnkiConnect", "", TEXTO, 1, S(anki_url)},
@@ -249,7 +258,7 @@ int ajustes_guardar(void)
 #define W (W_FILAS + W_PREV)
 #define FILA_ALTO 34
 #define Y_FILAS 100
-#define NFILAS_PESTANA 17 /* Popup: 17 con tema propio (14 sin); OCR: 4; Anki: 14 */
+#define NFILAS_PESTANA 17 /* Popup: 17 con tema propio (14 sin); OCR: 5; Anki: 14 */
 #define ALTO (Y_FILAS + NFILAS_PESTANA * FILA_ALTO + 96)
 #define X_CTRL (W_FILAS - 20 - 260) /* donde empiezan los controles */
 #define W_CTRL 260

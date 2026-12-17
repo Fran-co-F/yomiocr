@@ -8,17 +8,101 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "actualizar.h"
 #include "ajustes.h"
 #include "anki.h"
 #include "buscar.h"
 #include "deconj.h"
 #include "dic.h"
 #include "diccionarios.h"
+#include "plat.h"
+#include "sha256.h"
 #include "tema.h"
 #include "utf8.h"
 
 /* Stub mínimo para no enlazar ajustes.c (que arrastra Wayland/EGL). */
-Ajustes aj = {.opacidad = 96};
+Ajustes aj = {.opacidad = 96, .actualizar = "instalar"};
+
+/* Lo de la plataforma que usa actualizar.c: plat_https contesta con lo que diga la prueba. */
+static const char *respuesta;
+static char etiqueta[96], ultimo_url[512];
+int plat_https(const char *url, const char *archivo, void (*listo)(int, const char *, size_t))
+{
+    (void)archivo;
+    snprintf(ultimo_url, sizeof ultimo_url, "%s", url);
+    listo(respuesta ? 200 : -1, respuesta, respuesta ? strlen(respuesta) : 0);
+    return 0;
+}
+void tray_actualizacion(const char *e) { snprintf(etiqueta, sizeof etiqueta, "%s", e ? e : ""); }
+void tray_aviso(const char *t, const char *x) { (void)t, (void)x; }
+void tray_ayuda(const char *t) { (void)t; }
+void plat_lanzar(const char *const argv[]) { (void)argv; }
+void plat_abrir_url(const char *u) { (void)u; }
+
+static void test_sha256(void)
+{
+    static const struct { const char *in, *hex; } v[] = {
+        {"", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+        {"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+        {"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+         "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"},
+    };
+    for (size_t i = 0; i < sizeof v / sizeof v[0]; i++) {
+        Sha256 c;
+        uint8_t h[32];
+        char hex[65];
+        sha256_inicio(&c);
+        for (const char *p = v[i].in; *p; p++) sha256_sumar(&c, p, 1); /* de a un byte: cruza bloques */
+        sha256_fin(&c, h);
+        for (int k = 0; k < 32; k++) snprintf(hex + k * 2, 3, "%02x", h[k]);
+        assert(!strcmp(hex, v[i].hex));
+    }
+    /* un millón de 'a', de a pedazos de 1000 */
+    Sha256 c;
+    uint8_t h[32], mil[1000];
+    memset(mil, 'a', sizeof mil);
+    sha256_inicio(&c);
+    for (int i = 0; i < 1000; i++) sha256_sumar(&c, mil, sizeof mil);
+    sha256_fin(&c, h);
+    assert(h[0] == 0xcd && h[1] == 0xc7 && h[31] == 0xd0); /* cdc76e5c...04f6cc0 → ...c7112cd0 */
+}
+
+static void test_actualizar(void)
+{
+    assert(act_comparar("v0.3.0", "0.2.0") == 1);
+    assert(act_comparar("0.2.0", "v0.10.0") == -1);
+    assert(act_comparar("v1.0", "1.0.0") == 0);
+    assert(act_comparar("0.3.0-rc1", "0.3.0") == 0);
+    assert(act_comparar("1.0.0", "0.99.99") == 1);
+
+    /* la más nueva que no sea borrador; con el setup y las sumas encontrados */
+    respuesta = "[{\"tag_name\":\"v9.0.0\",\"draft\":true,\"prerelease\":false,\"assets\":[]},"
+                "{\"tag_name\":\"v0.2.0\",\"draft\":false,\"prerelease\":true,\"assets\":[]},"
+                "{\"tag_name\":\"v0.4.1\",\"draft\":false,\"prerelease\":true,\"html_url\":\"https://x/r\","
+                "\"assets\":[{\"name\":\"yomiocr-0.4.1-setup.exe\",\"browser_download_url\":\"https://x/s.exe\"},"
+                "{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://x/sums\"}]},"
+                "{\"tag_name\":\"v0.3.0\",\"draft\":false,\"prerelease\":true,\"assets\":[]}]";
+    act_iniciar(0, NULL, NULL);
+    act_buscar(0);
+    assert(strstr(ultimo_url, "api.github.com/repos/Fran-co-F/yomiocr/releases"));
+    assert(!strcmp(etiqueta, "Versión 0.4.1 disponible…")); /* no está instalada: solo avisa */
+    /* nada más nuevo, sin red o un JSON roto: no cambia nada ni rompe */
+    etiqueta[0] = 0;
+    respuesta = "[{\"tag_name\":\"v0.2.0\",\"draft\":false,\"prerelease\":true}]";
+    act_buscar(0);
+    respuesta = NULL;
+    act_buscar(0);
+    respuesta = "{roto";
+    act_buscar(0);
+    respuesta = "{\"message\":\"API rate limit exceeded\"}";
+    act_buscar(0);
+    assert(!etiqueta[0]);
+    /* «no buscar»: ni pregunta */
+    snprintf(aj.actualizar, sizeof aj.actualizar, "no");
+    ultimo_url[0] = 0;
+    act_buscar(0);
+    assert(!ultimo_url[0]);
+}
 
 static void test_utf8(void)
 {
@@ -242,6 +326,8 @@ static void test_lista_dics(const char *dir)
 int main(void)
 {
     test_utf8();
+    test_sha256();
+    test_actualizar();
     test_tema_color();
     test_anki_normalizar();
     test_deconj();

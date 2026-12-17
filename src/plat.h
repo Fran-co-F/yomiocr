@@ -125,12 +125,17 @@ int plat_shift(void);                /* la tecla elegida está apretada */
 
 /* ---------- bandeja ---------- */
 
-enum { TRAY_CONFIG = 1, TRAY_PAUSA = 2, TRAY_SALIR = 4 };
+enum { TRAY_CONFIG = 1, TRAY_PAUSA = 2, TRAY_SALIR = 4, TRAY_ACTUALIZAR = 8 };
 struct Fuente;
 int tray_iniciar(struct Fuente *f, void (*accion)(int que)); /* 0 si se pudo */
 void tray_pausado(int si);
 void tray_ayuda(const char *texto); /* lo que dice al pasarle el mouse ("Mantené Ctrl sobre...") */
 void tray_cerrar(void);
+/* El ítem TRAY_ACTUALIZAR del menú, con esa etiqueta ("Actualizar a 0.3.0"); NULL lo saca. */
+void tray_actualizacion(const char *etiqueta);
+/* Un aviso del sistema (globo de la bandeja en Windows, notify-send en Linux). En Windows, el clic
+ * en el globo hace lo mismo que el ítem de actualizar, si está. */
+void tray_aviso(const char *titulo, const char *texto);
 
 /* ---------- elegir un archivo (diálogo del sistema) ---------- */
 
@@ -148,6 +153,7 @@ int plat_proceso(const char *const argv[], void (*salida)(const char *datos, siz
 void plat_proceso_matar(void);    /* sin llamar a fin */
 void plat_lanzar(const char *const argv[]); /* suelto: no se espera ni se lee */
 const char *plat_ejecutable(void);          /* la ruta de este programa */
+void plat_abrir_url(const char *url);       /* en el navegador */
 #ifdef _WIN32
 #define PLAT_PYTHON "python"
 #else
@@ -165,6 +171,8 @@ const char *plat_home(void);       /* HOME / USERPROFILE */
 const char *plat_dir_config(void); /* ~/.config (XDG_CONFIG_HOME) / %APPDATA% */
 const char *plat_dir_datos(void);  /* ~/.local/share (XDG_DATA_HOME) / %LOCALAPPDATA% */
 int plat_una_instancia(const char *nombre); /* 0 si somos la única; dura lo que el proceso */
+void plat_soltar_instancia(void);           /* suelta la de "yomiocr" antes de tiempo (para el instalador) */
+const char *plat_dir_temp(void);            /* para bajar archivos de paso */
 const void *plat_mapear(const char *ruta, size_t *tam); /* solo lectura; NULL si no se pudo */
 void plat_desmapear(const void *p, size_t tam);
 int plat_mkdir(const char *ruta);
@@ -182,4 +190,9 @@ int plat_tcp_enviar(long long s, const void *datos, size_t n); /* 0 si salió to
 long plat_tcp_recibir(long long s, void *buf, size_t cap);
 void plat_tcp_cerrar(long long s);
 long long plat_mtime_ns(const char *ruta); /* 0 si no existe */
+/* ---------- HTTPS: lo justo para el actualizador ---------- */
+/* GET a url (siguiendo redirecciones), en segundo plano. Con archivo, el cuerpo va ahí; si no, a
+ * memoria. listo(estado, datos, n) desde plat_esperar: estado es el código HTTP (200 = bien) o -1 si
+ * no hubo conexión; datos (solo sin archivo) termina en 0. Una a la vez: -1 si hay otra en curso. */
+int plat_https(const char *url, const char *archivo, void (*listo)(int estado, const char *datos, size_t n));
 #endif

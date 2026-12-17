@@ -1,6 +1,8 @@
+VERSION = 0.2.0
 PKGS    = wayland-client wayland-egl egl glesv2 freetype2 harfbuzz fontconfig json-c xkbcommon libsystemd libpng
 CFLAGS ?= -O2 -g
-CFLAGS += -std=gnu11 -Wall -Wextra -Wno-missing-field-initializers -Isrc -Ibuild $(shell pkg-config --cflags $(PKGS))
+CFLAGS += -std=gnu11 -Wall -Wextra -Wno-missing-field-initializers -Isrc -Ibuild $(shell pkg-config --cflags $(PKGS)) \
+          -DYOMI_VERSION='"$(VERSION)"'
 LDLIBS  = $(shell pkg-config --libs $(PKGS)) -ljpeg -lm
 
 PREFIX ?= $(HOME)/.local
@@ -28,7 +30,7 @@ PROTOS  = wlr-layer-shell-unstable-v1 wlr-screencopy-unstable-v1 ext-background-
 PROTO_H = $(PROTOS:%=build/%-client-protocol.h)
 PROTO_O = $(PROTOS:%=build/%-protocol.o)
 # Portable (src/) y lo de Linux (src/linux/: Wayland, Hyprland, evdev, D-Bus). Ver src/plat.h.
-OBJS    = ocrpop ajustes tema anki ocr ocr_mida imagen texto dic deconj buscar diccionarios
+OBJS    = ocrpop ajustes tema anki ocr ocr_mida imagen texto dic deconj buscar diccionarios actualizar sha256
 PLAT    = plat archivos fuentes wl captura hypr tecla tray portal
 
 all: yomiocr
@@ -68,9 +70,9 @@ WIN_DEP  = third_party/win/mingw64
 WIN_ORT  = third_party/win/onnxruntime-win-x64-1.27.0
 WIN_CFLAGS = -std=gnu11 -O2 -Wall -Wextra -Wno-missing-field-initializers -Isrc -I$(WIN_DEP)/include \
              -I$(WIN_DEP)/include/freetype2 -I$(WIN_DEP)/include/harfbuzz -Ithird_party/onnxruntime \
-             -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00
+             -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DYOMI_VERSION='"$(VERSION)"'
 WIN_LIBS = -L$(WIN_DEP)/lib -L$(WIN_ORT)/lib -lEGL -lGLESv2 -lfreetype -lharfbuzz -ljson-c -lpng16 -ljpeg -lz \
-           -lonnxruntime -ld3d11 -ldxgi -ldwmapi -lshcore -lcomdlg32 -lws2_32 -lgdi32 -luser32 -lshell32 -lole32 -lm
+           -lonnxruntime -ld3d11 -ldxgi -ldwmapi -lshcore -lcomdlg32 -lws2_32 -lwinhttp -lgdi32 -luser32 -lshell32 -lole32 -lm
 WIN_SRC  = $(OBJS:%=src/%.c) src/win/plat.c src/win/captura.c src/win/archivos.c
 WIN_DIST = build/win/yomiocr
 # DLLs que hay que llevar al lado del .exe
@@ -89,7 +91,7 @@ build/win/yomiocr.ico: yomiocr.svg tools/ico.py | build/win
 	python3 tools/ico.py $@ $(foreach n,16 24 32 48 64 256,build/win/icono-$(n).png)
 
 # Instalador (Inno Setup 6). Sin Windows, con Wine: make win-instalador ISCC="wine ~/.wine/drive_c/.../ISCC.exe"
-VERSION = 0.2.0
+# (VERSION está arriba de todo: también va adentro del binario, para el actualizador)
 MODELOS_MEIKI = meiki.text.detect.v0.1.960x544.onnx meiki.text.rec.v0.960x32.onnx meiki.text.rec.v0.vertical.32x480.onnx
 ISCC ?= ISCC.exe
 win-instalador: win
@@ -212,7 +214,8 @@ clean:
 
 test: | build/linux
 	$(CC) -std=gnu11 -O1 -g -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address,undefined -fno-omit-frame-pointer \
-	  -Isrc tests/test_core.c src/tema.c src/anki.c src/deconj.c src/dic.c src/buscar.c src/diccionarios.c src/linux/archivos.c \
+	  -Isrc -DYOMI_VERSION='"0.2.0"' tests/test_core.c src/tema.c src/anki.c src/deconj.c src/dic.c src/buscar.c src/diccionarios.c \
+	  src/actualizar.c src/sha256.c src/linux/archivos.c \
 	  $(shell pkg-config --cflags --libs json-c) -ljpeg -lm -o build/test_core
 	./build/test_core
 

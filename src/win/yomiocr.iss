@@ -61,3 +61,5 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\yomiocr.exe"; Description: "{cm:Abrir}"; Flags: nowait postinstall skipifsilent
+; instalado en silencio (el actualizador de yomiocr, que se cerró para esto): volver a abrirlo
+Filename: "{app}\yomiocr.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent

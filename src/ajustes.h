@@ -16,6 +16,7 @@ typedef struct {
     char motor_ocr[16];       /* meikiocr o mida (mida + VOCR6, ver ocr_mida.c) */
     int ocr_gpu;              /* la detección en la GPU (plugin WebGPU de onnxruntime) */
     int hilos_ocr;            /* hilos de onnxruntime en la CPU (0 = auto: hasta 8) */
+    char actualizar[16];      /* instalar (Windows, con el instalador: sola al arrancar), avisar o no */
     char zona[16];            /* "pantalla" o "AxB": zona lógica alrededor del mouse que se lee */
     char tema[16];            /* yomiocr, sistema (noctalia) o propio (ver tema.h) */
     int opacidad;             /* del fondo del popup, en % */

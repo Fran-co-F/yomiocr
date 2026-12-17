@@ -6,6 +6,7 @@
  */
 #define _GNU_SOURCE
 #include "plat.h"
+#include "actualizar.h" /* YOMI_VERSION */
 
 #include <errno.h>
 #include <fcntl.h>
@@ -199,6 +200,112 @@ void plat_lanzar(const char *const argv[])
     if (p > 0) waitpid(p, NULL, 0);
 }
 
+void plat_abrir_url(const char *url)
+{
+    const char *argv[] = {"xdg-open", url, NULL};
+    plat_lanzar(argv);
+}
+
+/* ---------- HTTPS, con curl (está en todas las distros; así no hay que linkear TLS) ---------- */
+
+static pid_t red_pid = -1;
+static int red_fd = -1;
+static char *red_buf;
+static size_t red_n, red_cap;
+static void (*red_listo)(int, const char *, size_t);
+static int red_sin_memoria;
+
+int plat_https(const char *url, const char *archivo, void (*listo)(int, const char *, size_t))
+{
+    if (red_pid > 0) return -1;
+    int p[2];
+    if (pipe2(p, O_CLOEXEC) < 0) return -1;
+    char ua[64];
+    snprintf(ua, sizeof ua, "yomiocr/%s", YOMI_VERSION);
+    const char *argv[24];
+    int n = 0;
+    argv[n++] = "curl";
+    argv[n++] = "-sL";
+    argv[n++] = "--proto";
+    argv[n++] = "=https,http";
+    argv[n++] = "--connect-timeout";
+    argv[n++] = "15";
+    argv[n++] = "--max-time";
+    argv[n++] = "300";
+    argv[n++] = "-A";
+    argv[n++] = ua;
+    argv[n++] = "-H";
+    argv[n++] = "Accept: application/vnd.github+json";
+    argv[n++] = "-w";
+    argv[n++] = "\n%{http_code}"; /* al final de la salida: el código */
+    if (archivo) {
+        argv[n++] = "-o";
+        argv[n++] = archivo;
+    }
+    argv[n++] = "--";
+    argv[n++] = url;
+    argv[n] = NULL;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(p[0]);
+        close(p[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        dup2(p[1], 1);
+        int nul = open("/dev/null", O_RDWR);
+        if (nul >= 0) dup2(nul, 2), dup2(nul, 0);
+        execvp(argv[0], (char *const *)argv);
+        _exit(127);
+    }
+    close(p[1]);
+    red_pid = pid;
+    red_fd = p[0];
+    red_n = 0;
+    red_sin_memoria = 0;
+    red_listo = listo;
+    return 0;
+}
+
+static void leer_red(void)
+{
+    char tmp[4096];
+    ssize_t r = read(red_fd, tmp, sizeof tmp);
+    if (r > 0) {
+        if (red_n + (size_t)r + 1 > red_cap) {
+            size_t c = red_cap ? red_cap * 2 : 65536;
+            char *b = realloc(red_buf, c);
+            if (!b) {
+                red_sin_memoria = 1;
+                return;
+            }
+            red_buf = b, red_cap = c;
+        }
+        memcpy(red_buf + red_n, tmp, (size_t)r);
+        red_n += (size_t)r;
+        return;
+    }
+    if (r < 0 && errno == EINTR) return;
+    close(red_fd);
+    red_fd = -1;
+    int st = 0;
+    while (waitpid(red_pid, &st, 0) < 0 && errno == EINTR) {
+    }
+    red_pid = -1;
+    if (!red_buf || red_sin_memoria) {
+        red_sin_memoria = 0;
+        if (red_listo) red_listo(-1, NULL, 0);
+        return;
+    }
+    red_buf[red_n] = 0;
+    char *nl = strrchr(red_buf, '\n');
+    int codigo = nl ? atoi(nl + 1) : 0;
+    if (nl) *nl = 0, red_n = (size_t)(nl - red_buf);
+    /* curl falló (sin red, DNS, TLS, no está): -1; si no, el código HTTP */
+    int estado = WIFEXITED(st) && WEXITSTATUS(st) == 0 && codigo > 0 ? codigo : -1;
+    if (red_listo) red_listo(estado, red_buf, red_n);
+}
+
 /* ---------- bucle ---------- */
 
 int plat_esperar(int max_ms)
@@ -216,12 +323,13 @@ int plat_esperar(int max_ms)
         }
         ev_wl |= POLLOUT; /* socket lleno: despertar cuando se pueda seguir mandando */
     }
-    enum { F_WL, F_TRAY, F_PORTAL, F_HIJO, F_VIGIA, F_TIMERS, F_TECLAS = F_TIMERS + MAX_TIMERS };
+    enum { F_WL, F_TRAY, F_PORTAL, F_HIJO, F_RED, F_VIGIA, F_TIMERS, F_TECLAS = F_TIMERS + MAX_TIMERS };
     struct pollfd pf[F_TECLAS + 16];
     pf[F_WL] = (struct pollfd){wl_display_get_fd(d), ev_wl, 0};
     pf[F_TRAY] = (struct pollfd){tray_fd(), tray_eventos(), 0}; /* fd < 0: poll lo ignora */
     pf[F_PORTAL] = (struct pollfd){portal_fd(), portal_eventos(), 0};
     pf[F_HIJO] = (struct pollfd){hijo_fd, POLLIN, 0};
+    pf[F_RED] = (struct pollfd){red_fd, POLLIN, 0};
     pf[F_VIGIA] = (struct pollfd){vigia, POLLIN, 0};
     for (int i = 0; i < MAX_TIMERS; i++) pf[F_TIMERS + i] = (struct pollfd){timers[i] - 1, POLLIN, 0};
     for (int i = 0; i < nteclados; i++) pf[F_TECLAS + i] = (struct pollfd){teclados[i], POLLIN, 0};
@@ -241,6 +349,7 @@ int plat_esperar(int max_ms)
     if (pf[F_TRAY].revents) tray_procesar();
     if (pf[F_PORTAL].revents) portal_procesar();
     if (pf[F_HIJO].revents && hijo_fd >= 0) leer_hijo();
+    if (pf[F_RED].revents && red_fd >= 0) leer_red();
     for (int i = 0; i < nteclados; i++) {
         if (pf[F_TECLAS + i].revents & POLLIN) tecla_leer(teclados[i]);
         if (pf[F_TECLAS + i].revents & (POLLERR | POLLHUP | POLLNVAL)) { /* teclado desenchufado */

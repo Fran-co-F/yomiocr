@@ -81,6 +81,7 @@ hl.layer_rule({ match = { namespace = "^yomipop$" }, no_anim = true })
 
     yomiocr            # queda en la bandeja; -v muestra tiempos de captura, OCR y búsqueda
     yomiocr -c         # ventana de configuración (~/.config/yomiocr/config.ini)
+    yomiocr -V         # la versión
     yomiocr -t captura.ppm:x,y   # prueba sin Hyprland: la imagen hace de pantalla, (x,y) de mouse
 
 - **Tecla apretada**: el popup sigue al mouse. **Soltarla**: queda fijo; «＋ Anki» agrega la
@@ -141,6 +142,15 @@ hl.layer_rule({ match = { namespace = "^yomipop$" }, no_anim = true })
   chicos gana poco (medido en una placa AMD de escritorio: mida, 7 ms contra 8; meikiocr, nada),
   la primera búsqueda compila los shaders y compite con el juego por la GPU. Si el plugin no está
   o no encuentra placa, sigue en la CPU.
+- **Versiones nuevas** (pestaña OCR): yomiocr le pregunta a los
+  [releases de GitHub](https://github.com/Fran-co-F/yomiocr/releases) si hay una versión más nueva,
+  20 s después de arrancar y después cada 12 horas (un pedido a `api.github.com`; no manda nada más
+  que la versión, en el User-Agent). Si hay, aparece «Actualizar a …» en el menú de la bandeja y un
+  aviso (en Linux, con `notify-send`). En Windows, instalado con el instalador, «instalarlas solas»
+  (por defecto) baja el instalador nuevo al arrancar, lo verifica contra el `SHA256SUMS.txt` del
+  release y lo corre en silencio: yomiocr se cierra y vuelve a abrirse ya actualizado; «solo avisar»
+  hace lo mismo recién al elegir «Actualizar». En Linux, o en Windows desde el `.zip`, solo avisa y
+  el menú abre la página del release. «no buscar» lo apaga.
 - **Copiar la oración al soltar la tecla**: al fijar el popup, la oración bajo el mouse va al
   portapapeles (con `wl-copy`). Si sigue en el renglón de abajo o empezó en el de arriba, se suman
   hasta un 。！？」 o hasta un renglón que empieza con 「『（【.
@@ -187,7 +197,7 @@ En [Releases](https://github.com/Fran-co-F/yomiocr/releases) hay un instalador
 Jitendex, así que anda apenas se abre: mantené Shift (o la tecla que elijas) sobre texto japonés.
 El instalador no pide administrador (instala en `%LOCALAPPDATA%\Programs\yomiocr`), ofrece
 arrancar con Windows y se desinstala desde Configuración → Aplicaciones; la config y los
-diccionarios que agregues quedan.
+diccionarios que agregues quedan. Desde la 0.3.0 se actualiza sola (ver «Versiones nuevas»).
 Para importar otros diccionarios hace falta [Python 3](https://www.python.org/downloads/) en el
 `PATH`. `yomiocr.exe -v` desde una consola muestra lo que hace (tiempos, captura, errores).
 

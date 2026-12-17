@@ -18,6 +18,7 @@
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <shellscalingapi.h>
+#include <winhttp.h>
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -28,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "actualizar.h" /* YOMI_VERSION */
 #include "plat.h"
 #include "popup_ui.h"
 #include "texto.h"
@@ -567,9 +569,32 @@ void tray_cerrar(void)
     hay_tray = 0;
 }
 
+static wchar_t actualizacion[96]; /* el ítem de actualizar (vacío = no está) */
+
+void tray_actualizacion(const char *etiqueta)
+{
+    actualizacion[0] = 0;
+    if (etiqueta) MultiByteToWideChar(CP_UTF8, 0, etiqueta, -1, actualizacion, 96);
+}
+
+void tray_aviso(const char *titulo, const char *texto)
+{
+    if (!hay_tray) return;
+    NOTIFYICONDATAW n = nid;
+    n.uFlags = NIF_INFO;
+    n.dwInfoFlags = NIIF_INFO;
+    MultiByteToWideChar(CP_UTF8, 0, titulo, -1, n.szInfoTitle, sizeof n.szInfoTitle / sizeof *n.szInfoTitle);
+    MultiByteToWideChar(CP_UTF8, 0, texto, -1, n.szInfo, sizeof n.szInfo / sizeof *n.szInfo);
+    Shell_NotifyIconW(NIM_MODIFY, &n);
+}
+
 static void tray_menu(void)
 {
     HMENU m = CreatePopupMenu();
+    if (actualizacion[0]) {
+        AppendMenuW(m, MF_STRING, TRAY_ACTUALIZAR, actualizacion);
+        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    }
     AppendMenuW(m, MF_STRING, TRAY_CONFIG, L"Configuración…");
     AppendMenuW(m, MF_STRING, TRAY_PAUSA, en_pausa ? L"Reanudar" : L"Pausar");
     AppendMenuW(m, MF_SEPARATOR, 0, NULL);
@@ -598,6 +623,7 @@ static LRESULT CALLBACK proc(HWND hw, UINT msg, WPARAM wp, LPARAM lp)
             case WM_MBUTTONUP: if (accion_tray) accion_tray(TRAY_PAUSA); break;
             case WM_RBUTTONUP:
             case WM_CONTEXTMENU: tray_menu(); break;
+            case NIN_BALLOONUSERCLICK: if (actualizacion[0] && accion_tray) accion_tray(TRAY_ACTUALIZAR); break;
             }
             return 0;
         }
@@ -935,6 +961,118 @@ void plat_lanzar(const char *const argv[])
     free(cmd);
 }
 
+void plat_abrir_url(const char *url)
+{
+    wchar_t *w = a_ancho(url);
+    if (w) ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL);
+    free(w);
+}
+
+/* ---------- HTTPS: WinHTTP en un hilo; el resultado se entrega desde plat_esperar ---------- */
+
+static struct {
+    HANDLE hilo;
+    wchar_t *url, *archivo;
+    char *buf;
+    size_t n;
+    int estado;
+    volatile LONG listo; /* el hilo terminó */
+    void (*fin)(int, const char *, size_t);
+} red;
+
+static DWORD WINAPI red_hilo(LPVOID x)
+{
+    (void)x;
+    int estado = -1;
+    HINTERNET ses = NULL, con = NULL, req = NULL;
+    HANDLE f = INVALID_HANDLE_VALUE;
+    wchar_t host[256], ruta[2048];
+    URL_COMPONENTSW u = {.dwStructSize = sizeof u, .lpszHostName = host, .dwHostNameLength = 256,
+                         .lpszUrlPath = ruta, .dwUrlPathLength = 2048, .dwExtraInfoLength = (DWORD)-1};
+    wchar_t ua[64];
+    swprintf(ua, 64, L"yomiocr/%hs", YOMI_VERSION);
+    if (!WinHttpCrackUrl(red.url, 0, 0, &u)) goto fin;
+    if (u.dwExtraInfoLength && u.lpszExtraInfo) /* "?per_page=20" va con la ruta */
+        wcsncat(ruta, u.lpszExtraInfo, 2047 - wcslen(ruta));
+    ses = WinHttpOpen(ua, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!ses) /* antes de Windows 8.1 no existe AUTOMATIC_PROXY */
+        ses = WinHttpOpen(ua, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!ses) goto fin;
+    WinHttpSetTimeouts(ses, 15000, 15000, 30000, 60000);
+    if (!(con = WinHttpConnect(ses, host, u.nPort, 0))) goto fin;
+    req = WinHttpOpenRequest(con, L"GET", ruta, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                             u.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0);
+    if (!req || !WinHttpSendRequest(req, L"Accept: application/vnd.github+json\r\n", (DWORD)-1, NULL, 0, 0, 0) ||
+        !WinHttpReceiveResponse(req, NULL)) /* las redirecciones (los assets van a otro host) las sigue solo */
+        goto fin;
+    DWORD codigo = 0, tam = sizeof codigo;
+    if (!WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &codigo, &tam, NULL))
+        goto fin;
+    if (red.archivo) {
+        f = CreateFileW(red.archivo, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (f == INVALID_HANDLE_VALUE) goto fin;
+    }
+    size_t cap = 0;
+    for (;;) {
+        char tmp[65536];
+        DWORD leidos = 0;
+        if (!WinHttpReadData(req, tmp, sizeof tmp, &leidos)) goto fin;
+        if (!leidos) break;
+        if (f != INVALID_HANDLE_VALUE) {
+            DWORD esc;
+            if (!WriteFile(f, tmp, leidos, &esc, NULL) || esc != leidos) goto fin;
+            continue;
+        }
+        if (red.n + leidos + 1 > cap) {
+            size_t c = cap ? cap * 2 : 131072;
+            while (c < red.n + leidos + 1) c *= 2;
+            char *b = realloc(red.buf, c);
+            if (!b) goto fin;
+            red.buf = b, cap = c;
+        }
+        memcpy(red.buf + red.n, tmp, leidos);
+        red.n += leidos;
+    }
+    if (red.buf) red.buf[red.n] = 0;
+    estado = (int)codigo;
+fin:
+    if (f != INVALID_HANDLE_VALUE) {
+        CloseHandle(f);
+        if (estado != 200) DeleteFileW(red.archivo);
+    }
+    if (req) WinHttpCloseHandle(req);
+    if (con) WinHttpCloseHandle(con);
+    if (ses) WinHttpCloseHandle(ses);
+    red.estado = estado;
+    InterlockedExchange(&red.listo, 1);
+    SetEvent(despertar);
+    return 0;
+}
+
+int plat_https(const char *url, const char *archivo, void (*listo)(int, const char *, size_t))
+{
+    if (red.hilo) return -1;
+    free(red.url), free(red.archivo), free(red.buf);
+    red.url = a_ancho(url);
+    red.archivo = archivo ? a_ancho(archivo) : NULL;
+    red.buf = NULL;
+    red.n = 0;
+    red.listo = 0;
+    red.fin = listo;
+    if (!red.url || (archivo && !red.archivo)) return -1;
+    red.hilo = CreateThread(NULL, 0, red_hilo, NULL, 0, NULL);
+    return red.hilo ? 0 : -1;
+}
+
+static void red_atender(void)
+{
+    if (!red.hilo || !red.listo) return;
+    WaitForSingleObject(red.hilo, INFINITE);
+    CloseHandle(red.hilo);
+    red.hilo = NULL;
+    if (red.fin) red.fin(red.estado, red.archivo ? NULL : red.buf, red.archivo ? 0 : red.n);
+}
+
 /* ---------- selector de archivos ---------- */
 
 static void (*elegido_listo)(const char *, const char *);
@@ -1054,6 +1192,7 @@ int plat_esperar(int max_ms)
         free(r);
     }
     hijo_atender();
+    red_atender();
 
     int venc = 0;
     ahora = plat_ms();

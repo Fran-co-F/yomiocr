@@ -29,6 +29,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "actualizar.h"
 #include "ajustes.h"
 #include "anki.h"
 #include "buscar.h"
@@ -183,7 +184,7 @@ static Boton botones[16];
 static int nbotones;
 
 static int prueba;
-enum { T_SEGUIR, T_DESCARGA, T_CERRAR, T_PRECARGA }; /* timers */
+enum { T_SEGUIR, T_DESCARGA, T_CERRAR, T_PRECARGA, T_ACTUALIZAR }; /* timers */
 
 static double ms(void) { return plat_ms(); }
 
@@ -1646,10 +1647,14 @@ static void abrir_config(void)
     if (plat_proceso(argv, config_salida, config_fin)) plat_lanzar(argv); /* ya hay una abierta (u otro proceso) */
 }
 
+static void pedir_salir(void) { salir = 1; }
+static int sin_popup(void) { return estado == INACTIVO; }
+
 static void accion_tray(int que)
 {
     if (que == TRAY_CONFIG) abrir_config();
     else if (que == TRAY_SALIR) salir = 1;
+    else if (que == TRAY_ACTUALIZAR) act_click();
     else if (que == TRAY_PAUSA) {
         pausado = !pausado;
         if (pausado) {
@@ -1743,17 +1748,21 @@ int main(int argc, char **argv)
     char ruta_reglas[PATH_MAX];
     const char *pd = NULL, *prueba_arg = NULL;
     int o, config = 0;
-    while ((o = getopt(argc, argv, "d:f:vt:ch")) != -1) {
+    while ((o = getopt(argc, argv, "d:f:vt:chV")) != -1) {
         if (o == 'c') config = 1;
         else if (o == 'd') pd = optarg;
         else if (o == 't') prueba_arg = optarg;
         else if (o == 'f') cfg.fuente = optarg;
         else if (o == 'v') cfg.verbose = 1;
-        else {
-            fprintf(stderr, "uso: %s [-c] [-v] [-d dic.ydx] [-f fuente] [-t captura.ppm:x,y]\n"
+        else if (o == 'V') {
+            printf("yomiocr %s\n", YOMI_VERSION);
+            return 0;
+        } else {
+            fprintf(stderr, "uso: %s [-c] [-v] [-V] [-d dic.ydx] [-f fuente] [-t captura.ppm:x,y]\n"
                             "  (sin opciones) queda en la bandeja; mantené Shift (u otra tecla, ver -c) sobre texto japonés\n"
                             "  -c  ventana de configuración\n"
                             "  -v  tiempos de cada paso\n"
+                            "  -V  la versión\n"
                             "  -t  prueba sin Hyprland: la imagen hace de captura y (x,y) de mouse\n", argv[0]);
             return o == 'h' ? 0 : 2;
         }
@@ -1814,6 +1823,10 @@ int main(int argc, char **argv)
     int antes = 0, codigo = 0, doble = 0;
     double soltada = -1e9; /* cuándo se soltó la tecla la última vez */
     programar_precarga();
+    act_iniciar(cfg.verbose, pedir_salir, sin_popup);
+    /* la primera, un rato después de arrancar (y esa puede instalar sola); después, dos veces por día */
+    if (!prueba) plat_timer(T_ACTUALIZAR, 20000, 12 * 3600 * 1000);
+    int buscadas = 0;
     while (!salir) {
         int r = plat_esperar(-1);
         if (r < 0) {
@@ -1823,6 +1836,8 @@ int main(int argc, char **argv)
         if (r & PLAT_SALIR) break;
         if (r & (1 << T_DESCARGA)) descargar_ocr();
         if (r & (1 << T_PRECARGA)) precargar();
+        if (r & (1 << T_ACTUALIZAR)) act_buscar(!buscadas++);
+        if (estado == INACTIVO) act_pendiente();
         if ((r & (1 << T_CERRAR)) && estado == FIJO && !popup_dentro) {
             ocultar();
             estado = INACTIVO;

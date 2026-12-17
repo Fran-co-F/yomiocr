@@ -51,12 +51,39 @@ const char *plat_dir_datos(void)
     return r[0] ? r : entorno(L"LOCALAPPDATA", r, sizeof r);
 }
 
+static HANDLE instancia; /* el mutex de "yomiocr" */
+
 int plat_una_instancia(const char *nombre)
 {
     char n[128];
     snprintf(n, sizeof n, "Local\\yomiocr-%s", nombre);
     HANDLE m = CreateMutexA(NULL, TRUE, n); /* se suelta solo al terminar el proceso */
-    return m && GetLastError() != ERROR_ALREADY_EXISTS ? 0 : -1;
+    if (!m || GetLastError() == ERROR_ALREADY_EXISTS) return -1;
+    if (!strcmp(nombre, "yomiocr")) instancia = m;
+    return 0;
+}
+
+void plat_soltar_instancia(void)
+{
+    if (!instancia) return;
+    ReleaseMutex(instancia);
+    CloseHandle(instancia);
+    instancia = NULL;
+}
+
+const char *plat_dir_temp(void)
+{
+    static char r[MAX_PATH * 3];
+    if (!r[0]) {
+        wchar_t w[MAX_PATH + 1];
+        DWORD n = GetTempPathW(MAX_PATH + 1, w);
+        if (n && n <= MAX_PATH) {
+            if (w[n - 1] == L'\\') w[n - 1] = 0; /* sin la barra final */
+            WideCharToMultiByte(CP_UTF8, 0, w, -1, r, sizeof r, NULL, NULL);
+        }
+        if (!r[0]) snprintf(r, sizeof r, "%s", plat_dir_datos());
+    }
+    return r;
 }
 
 const void *plat_mapear(const char *ruta, size_t *tam)
