@@ -221,7 +221,7 @@ int ajustes_guardar(void)
     snprintf(tmp, sizeof tmp, "%s.tmp", ajustes_ruta());
     FILE *f = fopen(tmp, "w");
     if (!f) return -1;
-    fprintf(f, "# yomiocr: se edita con «yomiocr -c» (o a mano; se relee al apretar Shift)\n");
+    fprintf(f, "# yomiocr: se edita con «yomiocr -c» (o a mano; se relee al apretar la tecla para buscar)\n");
     for (int i = 0; i < NFILAS; i++) {
         const Fila *fl = &filas[i];
         if (i == 0) fprintf(f, "\n[popup]\n");
@@ -455,7 +455,7 @@ static void fin_importacion(int codigo)
             snprintf(dl[i].nombre, sizeof dl[i].nombre, "%s", titulo);
             dl[i].activo = 1;
             guardar_dics();
-            snprintf(estado_dic, sizeof estado_dic, "Listo: «%s» (%u entradas). Se usa desde el próximo Shift.", titulo,
+            snprintf(estado_dic, sizeof estado_dic, "Listo: «%s» (%u entradas). Se usa desde la próxima búsqueda.", titulo,
                      dl_entradas[i]);
             dic_bien = 1;
             return;
@@ -472,7 +472,7 @@ static void fin_importacion(int codigo)
     snprintf(d->ruta, sizeof d->ruta, "%s", dest);
     d->activo = 1;
     guardar_dics();
-    snprintf(estado_dic, sizeof estado_dic, "Listo: «%s» (%u entradas). Se usa desde el próximo Shift.", titulo,
+    snprintf(estado_dic, sizeof estado_dic, "Listo: «%s» (%u entradas). Se usa desde la próxima búsqueda.", titulo,
              ndl ? dl_entradas[ndl - 1] : 0);
     dic_bien = 1;
 }

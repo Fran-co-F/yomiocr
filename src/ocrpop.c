@@ -2,7 +2,8 @@
 /*
  * yomiocr: popup de diccionario sobre cualquier cosa en pantalla, como meikipop, en C.
  *
- *   Shift apretado  -> captura el monitor (screencopy), detecta líneas (OCR), y mientras lo mantenés
+ * La tecla para buscar es Shift salvo que se elija otra (Ctrl, Alt o un botón lateral del mouse).
+ *   Tecla apretada  -> captura el monitor (screencopy), detecta líneas (OCR), y mientras la mantenés
  *                      busca la palabra bajo el mouse y muestra el popup al lado.
  *   Soltar Shift    -> el popup queda quieto y se vuelve clickeable: "＋ Anki" agrega la nota,
  *                      "✓ Anki" abre las que ya tenés; la rueda pasa entradas. Se cierra al salir
@@ -10,7 +11,7 @@
  *
  * Un solo hilo: plat_esperar() (en Linux, poll sobre Wayland, evdev y timers) y un timer de 60 Hz
  * que solo corre mientras hay algo que seguir. En reposo no consume CPU, y tras unos minutos sin
- * Shift descarga los modelos de OCR (vuelven a cargarse, ~0.3 s, al próximo Shift).
+ * buscar descarga los modelos de OCR (vuelven a cargarse, ~0.3 s, en la próxima búsqueda).
  *
  *   yomiocr -c      -> la ventana de configuración.
  */
@@ -88,7 +89,7 @@ static int anki_msg_info;    /* 1: es un aviso ("ya la tenés"), no un error */
 enum { INACTIVO, ESCANEANDO, FIJO } estado;
 
 static Imagen captura;       /* lo que lee el OCR: la zona (o el monitor entero), en resolución física */
-static Imagen pantalla;      /* el monitor entero al apretar Shift: la imagen "pantalla" de Anki */
+static Imagen pantalla;      /* el monitor entero al apretar la tecla: la imagen "pantalla" de Anki */
 static int pantalla_es_captura; /* sin zona: las dos son la misma imagen y pantalla queda vacía */
 static Monitor mon;          /* monitor capturado */
 static int cap_ox, cap_oy;   /* dónde empieza la captura dentro del monitor (píxeles físicos) */
@@ -121,7 +122,7 @@ static int alto_tope;
 static float recorte_y;    /* arriba de esto (en px del buffer) no se dibuja contenido: el aviso de Anki */
 
 /* Blur hecho por el programa, donde el compositor no lo ofrece (Windows, compositores sin
- * ext-background-effect): lo que hay detrás del popup sale de la captura del último Shift, achicado
+ * ext-background-effect): lo que hay detrás del popup sale de la captura de la última búsqueda, achicado
  * y difuminado en la CPU, y va de fondo opaco con el tinte del tema encima. Es una foto: si atrás se
  * mueve algo, el fondo no lo sigue. Lo que cae fuera de la captura (zona chica) estira el borde. */
 static unsigned captura_gen = 1; /* cambia con cada captura nueva */
@@ -449,7 +450,7 @@ static int componer_una_vez(float *sobra)
     npuestas = 0;
     glifos_fijos = 0;
     recorte_y = POP_MARCO * E;
-    if (!ndics) { /* si no, Shift no mostraría nada y no se entendería por qué */
+    if (!ndics) { /* si no, la tecla no mostraría nada y no se entendería por qué */
         const char *t = "No hay diccionarios activos: agregá uno en la configuración (clic en el ícono de la bandeja).";
         y += componer(fuente, &glifos, t, (int)strlen(t), pl, C_AVISO, pad, y, w, 0, NULL);
         return (int)(y / E) + (int)POP_PIE_EXTRA + 6;
@@ -736,7 +737,7 @@ static void mostrar(const Car *c)
 
 /* ---------- escaneo ---------- */
 
-/* Hash rápido de la captura: si no cambió desde el último Shift, las líneas (ya reconocidas) sirven. */
+/* Hash rápido de la captura: si no cambió desde la última búsqueda, las líneas (ya reconocidas) sirven. */
 static uint64_t hash_imagen(const Imagen *im)
 {
     uint64_t h = 1469598103934665603ULL ^ ((uint64_t)im->w << 32 | (uint64_t)im->h);
@@ -1095,8 +1096,8 @@ static void copiar_oracion(void)
     if (!plat_copiar(t) && cfg.verbose) fprintf(stderr, "portapapeles: %s\n", t);
 }
 
-/* Al soltar Shift: el popup queda fijo y se le pregunta a Anki cuáles de las palabras ya tenés
- * (mientras Shift está apretado no: ahí el popup cambia con cada carácter). */
+/* Al soltar la tecla: el popup queda fijo y se le pregunta a Anki cuáles de las palabras ya tenés
+ * (mientras está apretada no: ahí el popup cambia con cada carácter). */
 static void fijar(void)
 {
     estado = FIJO;
@@ -1456,6 +1457,15 @@ static const PlatEntrada puntero = {p_enter, p_leave, p_motion, p_button, p_axis
 
 static int pausado, salir;
 
+/* La tecla de los ajustes: que se lea esa, y que la bandeja diga cuál es. */
+static void usar_tecla(void)
+{
+    char t[128];
+    plat_tecla_buscar(ajustes_tecla());
+    snprintf(t, sizeof t, "Mantené %s sobre texto japonés", ajustes_tecla_nombre());
+    tray_ayuda(t);
+}
+
 /* La salida de la ventana de configuración va a la nuestra. */
 static void config_salida(const char *d, size_t n) { fwrite(d, 1, n, stderr); }
 /* Al cerrarla se releen los ajustes: si cambió la tecla, la vieja ya no serviría para releerlos. */
@@ -1467,7 +1477,7 @@ static void config_fin(int codigo)
         estado = INACTIVO;
         timer(0);
     }
-    plat_tecla_buscar(ajustes_tecla());
+    usar_tecla();
 }
 
 static void abrir_config(void)
@@ -1587,7 +1597,7 @@ int main(int argc, char **argv)
         return 1;
     }
     ajustes_cargar();
-    plat_tecla_buscar(ajustes_tecla());
+    usar_tecla();
     dic_fijo = pd;
     if (datos_ruta("deconjugator.json", ruta_reglas, sizeof ruta_reglas) ||
         modelo("meiki.text.detect.v0", "meiki.text.detect.v0.1.960x544.onnx", ruta_det, sizeof ruta_det) ||
@@ -1639,12 +1649,12 @@ int main(int argc, char **argv)
         if (r & PLAT_SALIR) break;
         if (r & (1 << T_DESCARGA)) descargar_ocr();
         int ahora = !pausado && plat_shift();
-        if (ahora && !antes) { /* Shift apretado: nueva captura */
+        if (ahora && !antes) { /* tecla apretada: nueva captura */
             /* popup solo con la tecla apretada: dos toques seguidos lo dejan fijo (para Anki) */
             doble = ms() - soltada < 400;
             /* "|" a propósito (sin cortocircuito): tema_cargar() siempre corre para releer noctalia */
             if ((ajustes_cargar() | tema_cargar()) && popup_vivo) ocultar();
-            plat_tecla_buscar(ajustes_tecla());
+            usar_tecla();
             if (!dic_fijo && dics_version() != dics_ver) { /* se cambió la lista en la configuración */
                 if (popup_vivo) ocultar();
                 nres = ngrupos = 0;

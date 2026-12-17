@@ -12,7 +12,7 @@ typedef struct {
     int px_titulo, px_glosa;  /* tamaños de letra */
     int ancho, alto_max;      /* píxeles lógicos */
     int max_resultados;
-    int descargar_min;        /* minutos sin Shift hasta descargar los modelos (0 = nunca) */
+    int descargar_min;        /* minutos sin buscar hasta descargar los modelos (0 = nunca) */
     char zona[16];            /* "pantalla" o "AxB": zona lógica alrededor del mouse que se lee */
     char tema[16];            /* yomiocr, sistema (noctalia) o propio (ver tema.h) */
     int opacidad;             /* del fondo del popup, en % */

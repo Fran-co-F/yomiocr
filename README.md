@@ -1,9 +1,9 @@
 # yomiocr
 
 Diccionario popup japonés por OCR para **Hyprland**, escrito en C sin toolkit. Mantenés **Shift**
-sobre texto japonés en cualquier parte de la pantalla (un juego, un video, una imagen) y aparece la
-definición al lado de la palabra; al soltar Shift el popup queda fijo y podés mandar la palabra a
-**Anki**. Es la idea de [meikipop](https://github.com/rtr46/meikipop), reescrita en C para Wayland.
+(u otra tecla que elijas) sobre texto japonés en cualquier parte de la pantalla (un juego, un video,
+una imagen) y aparece la definición al lado de la palabra; al soltarla el popup queda fijo y podés
+mandar la palabra a **Anki**. Es la idea de [meikipop](https://github.com/rtr46/meikipop), reescrita en C para Wayland.
 
 - OCR local con los modelos de [meikiocr](https://github.com/rtr46/meikiocr) sobre onnxruntime:
   texto horizontal y vertical (縦書き).
@@ -13,8 +13,8 @@ definición al lado de la palabra; al soltar Shift el popup queda fijo y podés 
   palabras del popup ya tenés (aunque estén guardadas en kana, con furigana o con HTML alrededor).
 - Ventana de configuración con vista previa; colores propios o los de [noctalia](https://github.com/noctalia-dev/noctalia)
   (v5); fondo translúcido con blur del compositor.
-- Liviano: en reposo no usa CPU; los modelos se cargan al primer Shift y se descargan solos tras
-  unos minutos sin uso.
+- Liviano: en reposo no usa CPU; los modelos se cargan en la primera búsqueda y se descargan solos
+  tras unos minutos sin uso.
 
 > Estado: hecho para uso propio en Hyprland. Funciona, pero no está probado en otras máquinas;
 > los reportes de errores son bienvenidos.
@@ -84,16 +84,16 @@ Y que arranque con la sesión (`yomiocr` queda en la bandeja del sistema).
   dejarlo fijo (y usar Anki), dos toques seguidos: apretar, soltar y volver a apretar enseguida.
 - **Bandeja**: clic izquierdo abre la configuración, clic del medio pausa, clic derecho abre el menú.
 - **Zona que se lee**: por defecto el OCR mira 1280×720 alrededor del mouse (lee mejor la letra
-  chica); para líneas muy largas conviene «toda la pantalla». Si la pantalla no cambió desde el
-  último Shift, no se vuelve a detectar.
+  chica); para líneas muy largas conviene «toda la pantalla». Si la pantalla no cambió desde la
+  búsqueda anterior, no se vuelve a detectar.
 - **Diccionarios** (pestaña *Diccionarios*): agregar (selector de archivos del sistema por
   `xdg-desktop-portal`; la importación corre aparte, Jitendex tarda unos 15 s), activar o desactivar,
   ordenar (el de arriba aparece primero en el popup) y borrar. Como en Yomitan, cada palabra aparece
   una vez con las definiciones de todos los diccionarios que la traen, cada bloque con el nombre de
   su diccionario, y «+ Anki» las agrega todas. Las imágenes de los diccionarios (ilustraciones,
   orden de trazos, íconos dentro del texto; PNG y JPEG) se ven en el popup y se suben a Anki. Los de
-  frecuencias (JPDB...) se muestran como etiqueta debajo de la palabra. Los cambios se toman en el
-  próximo Shift. Los índices quedan en `~/.local/share/yomiocr/diccionarios/` (las imágenes en una
+  frecuencias (JPDB...) se muestran como etiqueta debajo de la palabra. Los cambios se toman en la
+  próxima búsqueda. Los índices quedan en `~/.local/share/yomiocr/diccionarios/` (las imágenes en una
   carpeta `.img` al lado) y la lista en `~/.config/yomiocr/diccionarios.ini`. Los de kanji y de
   acento todavía no sirven.
 - **Anki**: URL, clave (apiKey), mazo, tipo de nota, campos, imagen (la línea, la pantalla o las dos),
@@ -105,9 +105,9 @@ Y que arranque con la sesión (`yomiocr` queda en la bandeja del sistema).
   la paleta en `~/.config/yomiocr/noctalia.ini` con cada cambio de tema y yomiocr la toma sola.
 - **Opacidad y blur**: con opacidad menor a 100 % el popup le pide blur al compositor por
   `ext-background-effect-v1` (no hacen falta reglas en Hyprland). Si el compositor no lo ofrece
-  (y en Windows), lo hace yomiocr con la captura del Shift: es una foto difuminada de lo que había
-  atrás, así que no sigue lo que se mueva después.
-- **Copiar la oración al soltar Shift**: al fijar el popup, la oración bajo el mouse va al
+  (y en Windows), lo hace yomiocr con la captura de la búsqueda: es una foto difuminada de lo que
+  había atrás, así que no sigue lo que se mueva después.
+- **Copiar la oración al soltar la tecla**: al fijar el popup, la oración bajo el mouse va al
   portapapeles (con `wl-copy`). Si sigue en el renglón de abajo o empezó en el de arriba, se suman
   hasta un 。！？」 o hasta un renglón que empieza con 「『（【.
 
@@ -120,7 +120,7 @@ Hyprland), EGL + GLES2 con texto propio (HarfBuzz + FreeType en un atlas), y la 
 
 | Archivo | Qué hace |
 |---|---|
-| `src/plat.h` | todo lo que depende del sistema (ventanas, captura, mouse, Shift, bandeja, procesos, rutas); el resto es C portable |
+| `src/plat.h` | todo lo que depende del sistema (ventanas, captura, mouse, la tecla para buscar, bandeja, procesos, rutas); el resto es C portable |
 | `src/ocrpop.c` | programa principal: estados (escaneando / fijo), zona, caché, hit test, popup, Anki |
 | `src/ajustes.c` | `config.ini` y la ventana de configuración con vista previa |
 | `src/linux/wl.c` | Wayland + EGL: superficies, escala fraccional, puntero, teclado, blur del compositor |
@@ -134,14 +134,14 @@ Hyprland), EGL + GLES2 con texto propio (HarfBuzz + FreeType en un atlas), y la 
 | `src/linux/portal.c` | selector de archivos por `xdg-desktop-portal` (D-Bus), sin toolkit |
 | `src/deconj.c` | deconjugación (puerto de la de meikipop, mismo `deconjugator.json`) |
 | `src/buscar.c`, `src/dic.c` | coincidencia más larga sobre índices `.ydx` mapeados en memoria, en varios diccionarios |
-| `src/linux/hypr.c`, `src/linux/tecla.c` | IPC de Hyprland; Shift por evdev como respaldo |
+| `src/linux/hypr.c`, `src/linux/tecla.c` | IPC de Hyprland; la tecla por evdev (respaldo del atajo, o la única forma si no es Shift) |
 | `src/linux/plat.c`, `src/linux/archivos.c`, `src/linux/fuentes.c` | bucle de eventos (`poll`), timers, procesos, portapapeles, rutas XDG, `mmap`, sockets, fontconfig |
 | `src/win/` | el puerto a Windows (experimental): Win32 + EGL de ANGLE, Desktop Duplication, hook de teclado; ver abajo |
 | `tools/importar.py` | convierte diccionarios de Yomitan al índice `.ydx` |
 | `tools/ico.py` | arma el ícono de Windows (`.ico`) a partir de los PNG de `yomiocr.svg` |
 | `src/main.c` | `yomipop`, el primer prototipo: popup para líneas que llegan por stdin (`make yomipop`) |
 
-Por cada Shift (2560×1440, zona media): captura ~6 ms, detección ~25 ms (0 si la pantalla no
+Por cada búsqueda (2560×1440, zona media): captura ~6 ms, detección ~25 ms (0 si la pantalla no
 cambió), ~11 ms por línea reconocida (solo la del mouse) y búsqueda ~0,05 ms. Memoria: ~84 MB con
 los modelos cargados, ~33 MB sin ellos.
 
@@ -149,9 +149,10 @@ los modelos cargados, ~33 MB sin ellos.
 
 En [Releases](https://github.com/Fran-co-F/yomiocr/releases) hay un instalador
 (`yomiocr-…-setup.exe`) y un `.zip` portable para Windows 10/11 x64. Los dos traen los modelos y
-Jitendex, así que anda apenas se abre: mantené Shift sobre texto japonés. El instalador no pide
-administrador (instala en `%LOCALAPPDATA%\Programs\yomiocr`), ofrece arrancar con Windows y se
-desinstala desde Configuración → Aplicaciones; la config y los diccionarios que agregues quedan.
+Jitendex, así que anda apenas se abre: mantené Shift (o la tecla que elijas) sobre texto japonés.
+El instalador no pide administrador (instala en `%LOCALAPPDATA%\Programs\yomiocr`), ofrece
+arrancar con Windows y se desinstala desde Configuración → Aplicaciones; la config y los
+diccionarios que agregues quedan.
 Para importar otros diccionarios hace falta [Python 3](https://www.python.org/downloads/) en el
 `PATH`. `yomiocr.exe -v` desde una consola muestra lo que hace (tiempos, captura, errores).
 
@@ -169,8 +170,8 @@ Cambia solo `src/win/`; el OCR, los diccionarios, el popup y Anki son el mismo c
 - captura: DXGI Desktop Duplication (la imagen ya compuesta en la GPU; anda con juegos en
   pantalla completa sin bordes), con GDI de respaldo. El popup se excluye de la captura
   (`WDA_EXCLUDEFROMCAPTURE`).
-- Shift: hook de teclado de bajo nivel. No ve las teclas si el foco está en un programa que corre
-  como administrador, salvo que yomiocr también corra así.
+- La tecla para buscar: hook de teclado (o de mouse) de bajo nivel. No ve las teclas si el foco
+  está en un programa que corre como administrador, salvo que yomiocr también corra así.
 - bandeja con `Shell_NotifyIcon`; config en `%APPDATA%\yomiocr`, diccionarios en `%LOCALAPPDATA%\yomiocr`;
   fuente: la pedida si está instalada; si no, Yu Gothic UI o Meiryo.
 

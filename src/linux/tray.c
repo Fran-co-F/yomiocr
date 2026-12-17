@@ -16,6 +16,7 @@ static sd_bus *bus;
 static char nombre[64];
 static void (*accion)(int);
 static int pausado;
+static char ayuda[128] = "Mantené Shift sobre texto japonés";
 static uint32_t revision = 1;
 static uint8_t icono[2][LADO * LADO * 4]; /* normal y en pausa */
 
@@ -53,7 +54,7 @@ static int prop_sni(sd_bus *b, const char *path, const char *iface, const char *
         if (r >= 0) r = pixmap(m, -1);
         if (r >= 0)
             r = sd_bus_message_append(m, "ss", "yomiocr",
-                                      pausado ? "En pausa" : "Mantené Shift sobre texto japonés");
+                                      pausado ? "En pausa" : ayuda);
         if (r >= 0) r = sd_bus_message_close_container(m);
         return r;
     }
@@ -363,6 +364,15 @@ void tray_pausado(int si)
     revision++;
     sd_bus_emit_signal(bus, "/MenuBar", "com.canonical.dbusmenu", "LayoutUpdated", "ui", revision, 0);
     sd_bus_emit_signal(bus, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "NewIcon", NULL);
+    sd_bus_emit_signal(bus, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "NewToolTip", NULL);
+    tray_procesar();
+}
+
+void tray_ayuda(const char *texto)
+{
+    if (!strcmp(texto, ayuda)) return;
+    snprintf(ayuda, sizeof ayuda, "%s", texto);
+    if (!bus) return;
     sd_bus_emit_signal(bus, "/StatusNotifierItem", "org.kde.StatusNotifierItem", "NewToolTip", NULL);
     tray_procesar();
 }

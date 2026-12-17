@@ -486,6 +486,7 @@ static LRESULT CALLBACK proc_sup(HWND hw, UINT msg, WPARAM wp, LPARAM lp, Sup *s
 static NOTIFYICONDATAW nid;
 static HICON iconos[2];
 static int en_pausa, hay_tray;
+static wchar_t ayuda[96] = L"Mantené Shift sobre texto japonés";
 static void (*accion_tray)(int);
 static UINT msg_barra_nueva; /* "TaskbarCreated": explorer se reinició y hay que volver a poner el ícono */
 
@@ -518,7 +519,7 @@ static void tray_poner(DWORD que)
 {
     nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
     nid.hIcon = iconos[en_pausa];
-    swprintf(nid.szTip, sizeof nid.szTip / sizeof *nid.szTip, L"yomiocr%ls", en_pausa ? L" (en pausa)" : L"");
+    swprintf(nid.szTip, sizeof nid.szTip / sizeof *nid.szTip, L"yomiocr: %ls", en_pausa ? L"en pausa" : ayuda);
     Shell_NotifyIconW(que, &nid);
 }
 
@@ -544,6 +545,14 @@ int tray_iniciar(struct Fuente *f, void (*accion)(int))
 void tray_pausado(int si)
 {
     en_pausa = si;
+    if (hay_tray) tray_poner(NIM_MODIFY);
+}
+
+void tray_ayuda(const char *texto)
+{
+    wchar_t w[96];
+    if (!MultiByteToWideChar(CP_UTF8, 0, texto, -1, w, 96) || !wcscmp(w, ayuda)) return;
+    wcscpy(ayuda, w);
     if (hay_tray) tray_poner(NIM_MODIFY);
 }
 

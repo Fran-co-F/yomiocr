@@ -116,6 +116,7 @@ enum { TRAY_CONFIG = 1, TRAY_PAUSA = 2, TRAY_SALIR = 4 };
 struct Fuente;
 int tray_iniciar(struct Fuente *f, void (*accion)(int que)); /* 0 si se pudo */
 void tray_pausado(int si);
+void tray_ayuda(const char *texto); /* lo que dice al pasarle el mouse ("Mantené Ctrl sobre...") */
 void tray_cerrar(void);
 
 /* ---------- elegir un archivo (diálogo del sistema) ---------- */
