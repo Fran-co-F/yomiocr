@@ -5,6 +5,7 @@
  * umbrales 0.5 / 0.1, supresión de solapamientos al 30%, tramos verticales de 420 con 64 de pisada.
  */
 #include "ocr.h"
+#include "ocr_interno.h"
 
 #ifdef __GLIBC__
 #include <malloc.h>
@@ -44,10 +45,12 @@ __declspec(dllimport) unsigned long __stdcall GetActiveProcessorCount(unsigned s
 #define SOLAPE 0.3f
 #define SOLAPE_PUNT 0.8f /* entre un signo y una letra: las cajas de 「」、。 ocupan la celda entera */
 
-static const OrtApi *ort;
+const OrtApi *ocr_ort;
+#define ort ocr_ort
 
 struct Ocr {
     OrtEnv *env;
+    Mida *mida;             /* OCR_MIDA: todo lo demás está ahí */
     const OrtEpDevice *gpu; /* el dispositivo WebGPU, si se pidió y anduvo */
     int plugin;             /* el plugin quedó registrado en env */
     int hilos;
@@ -75,6 +78,7 @@ static OrtSession *abrir_sesion_en(Ocr *o, const char *ruta, int gpu, int hilos)
     OrtSession *s = NULL;
     OrtStatus *st = ort->CreateSessionOptions(&op);
     if (!st) st = ort->SetSessionGraphOptimizationLevel(op, ORT_ENABLE_ALL);
+    int chica = hilos == 1; /* pedida con un hilo fijo: un modelo chico (VOCR6) */
     if (hilos < 0) hilos = o->hilos;
     if (!st && hilos > 0) st = ort->SetIntraOpNumThreads(op, hilos);
     if (!st) st = ort->SetInterOpNumThreads(op, 1);
@@ -85,8 +89,8 @@ static OrtSession *abrir_sesion_en(Ocr *o, const char *ruta, int gpu, int hilos)
     if (!st) st = ort->AddSessionConfigEntry(op, "session.inter_op.allow_spinning", "0");
     /* Sin arena ni patrón de memoria: las activaciones intermedias (decenas de MB en la detección)
      * se liberan al terminar cada corrida en vez de quedar reservadas para la próxima. */
-    if (!st) st = ort->DisableCpuMemArena(op);
-    if (!st) st = ort->DisableMemPattern(op);
+    if (!st && !chica) st = ort->DisableCpuMemArena(op); /* los chicos sí lo usan: es poco y ahorra ~0.5 ms */
+    if (!st && !chica) st = ort->DisableMemPattern(op);
 #ifdef _WIN32
     /* en Windows la ruta va en UTF-16 */
     wchar_t ruta_w[1024];
@@ -104,7 +108,7 @@ static OrtSession *abrir_sesion_en(Ocr *o, const char *ruta, int gpu, int hilos)
     return s;
 }
 
-static OrtSession *ocr_sesion(Ocr *o, const char *ruta, int gpu, int hilos)
+OrtSession *ocr_sesion(Ocr *o, const char *ruta, int gpu, int hilos)
 {
     OrtSession *s = abrir_sesion_en(o, ruta, gpu, hilos);
     if (!s && gpu && o->gpu) {
@@ -115,6 +119,7 @@ static OrtSession *ocr_sesion(Ocr *o, const char *ruta, int gpu, int hilos)
     return s;
 }
 
+OrtMemoryInfo *ocr_mem(Ocr *o) { return o->mem; }
 static OrtSession *abrir_sesion(Ocr *o, const char *ruta, int gpu) { return ocr_sesion(o, ruta, gpu, -1); }
 
 /* Registra el plugin WebGPU y busca su dispositivo. Si algo falla, o->gpu queda en NULL. */
@@ -170,6 +175,13 @@ Ocr *ocr_abrir(const char *modelo_det, const char *modelo_rec, const char *model
         o->hilos = n < 1 ? 1 : n > 8 ? 8 : (int)n;
     }
     if (op && op->plugin_gpu) abrir_gpu(o, op->plugin_gpu);
+    if (op && op->motor == OCR_MIDA) {
+        if (!(o->mida = mida_abrir(o, modelo_det, modelo_rec, modelo_vrec))) {
+            ocr_cerrar(o);
+            return NULL;
+        }
+        return o;
+    }
     o->tensor_det = malloc(sizeof(float) * 3 * DET_W * DET_H);
     o->tensor_rec = malloc(sizeof(float) * 3 * REC_W * REC_H);
     o->tensor_vrec = malloc(sizeof(float) * 3 * VREC_W * VREC_H);
@@ -186,6 +198,7 @@ Ocr *ocr_abrir(const char *modelo_det, const char *modelo_rec, const char *model
 void ocr_cerrar(Ocr *o)
 {
     if (!o) return;
+    mida_cerrar(o->mida);
     if (o->det) ort->ReleaseSession(o->det);
     if (o->rec) ort->ReleaseSession(o->rec);
     if (o->vrec) ort->ReleaseSession(o->vrec);
@@ -257,6 +270,10 @@ static int correr(Ocr *o, OrtSession *s, float *tensor, int tw, int th, int64_t 
 
 void ocr_calentar(Ocr *o)
 {
+    if (o->mida) {
+        mida_calentar(o->mida);
+        return;
+    }
     static const char *const salidas_det[3] = {"labels", "boxes", "scores"};
     static const char *const salidas_rec[3] = {"char_codes", "boxes", "scores"};
     OrtValue *sal[3];
@@ -284,6 +301,11 @@ static int cmp_y(const void *a, const void *b) { return ((const Linea *)a)->y0 -
 
 int ocr_detectar(Ocr *o, const Imagen *im, Linea *out, int max)
 {
+    if (o->mida) {
+        int n = mida_detectar(o->mida, im, out, max);
+        malloc_trim(0);
+        return n;
+    }
     if (!im || !im->rgb || im->w < 1 || im->h < 1) return 0;
     /* Escala para que entre en 960x544 sin deformar; el resto queda negro. */
     float esc = fminf((float)DET_W / (float)im->w, (float)DET_H / (float)im->h);
@@ -406,6 +428,7 @@ static int tramo(Ocr *o, OrtSession *s, float *tensor, int tw, int th, int nslot
 
 int ocr_reconocer(Ocr *o, const Imagen *im, Linea *l)
 {
+    if (o->mida) return mida_reconocer(o->mida, im, l);
     int cw = l->x1 - l->x0, ch = l->y1 - l->y0;
     l->reconocida = 1; /* aunque falle: no reintentar 60 veces por segundo */
     l->ncar = 0;

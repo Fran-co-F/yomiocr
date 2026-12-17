@@ -202,11 +202,13 @@ static void cierre(int poner) { plat_timer(T_CERRAR, poner && cierre_auto && aj.
 #else
 #define PLUGIN_GPU "libonnxruntime_providers_webgpu.so"
 #endif
-static int ocr_gpu, ocr_hilos; /* con qué opciones se cargó ocr */
+static int ocr_gpu, ocr_hilos, ocr_motor; /* con qué opciones se cargó ocr */
+static int modelo_mida(const char *archivo, char *o, size_t cap);
 
+static int motor_pedido(void) { return !strcmp(aj.motor_ocr, "mida") ? OCR_MIDA : OCR_MEIKI; }
 static int opciones_cambiaron(void)
 {
-    return ocr_gpu != aj.ocr_gpu || ocr_hilos != aj.hilos_ocr;
+    return ocr_gpu != aj.ocr_gpu || ocr_hilos != aj.hilos_ocr || ocr_motor != motor_pedido();
 }
 
 static int asegurar_ocr(void)
@@ -214,18 +216,34 @@ static int asegurar_ocr(void)
     if (ocr && opciones_cambiaron()) { /* cambiaron en la configuración */
         ocr_cerrar(ocr);
         ocr = NULL;
+        nlineas = 0; /* los renglones eran del otro motor: aunque la pantalla no cambie, se rehacen */
+        cache_valida = 0;
     }
     if (ocr) return 0;
     double t = ms();
     char plugin[PATH_MAX];
-    OcrOpciones op = {aj.hilos_ocr, NULL};
+    OcrOpciones op = {OCR_MEIKI, aj.hilos_ocr, NULL};
     if (aj.ocr_gpu) {
         if (!datos_hay(PLUGIN_GPU, plugin, sizeof plugin)) op.plugin_gpu = plugin;
         else fprintf(stderr, "OCR en la GPU: falta %s (make gpu); sigo en la CPU\n", PLUGIN_GPU);
     }
-    if (!(ocr = ocr_abrir(ruta_det, ruta_rec, ruta_vrec[0] ? ruta_vrec : NULL, &op))) return -1;
+    const char *det = ruta_det, *rec = ruta_rec, *vrec = ruta_vrec[0] ? ruta_vrec : NULL;
+    static char mdet[PATH_MAX], mrec[PATH_MAX], mvrec[PATH_MAX];
+    if (motor_pedido() == OCR_MIDA) {
+        if (modelo_mida("mida_l_alpha_v0.0.2.onnx", mdet, sizeof mdet) ||
+            modelo_mida("VOCR6.2_L_fast.onnx", mrec, sizeof mrec))
+            fprintf(stderr, "faltan los modelos de mida + VOCR6 (make modelos-mida): uso meikiocr hasta que se "
+                            "vuelva a cambiar el motor o se reinicie\n");
+        else {
+            op.motor = OCR_MIDA;
+            det = mdet, rec = mrec;
+            vrec = modelo_mida("VOCR6_V_fast.onnx", mvrec, sizeof mvrec) ? NULL : mvrec;
+        }
+    }
+    if (!(ocr = ocr_abrir(det, rec, vrec, &op))) return -1;
     ocr_gpu = aj.ocr_gpu;
     ocr_hilos = aj.hilos_ocr;
+    ocr_motor = motor_pedido(); /* aunque haya caído en meikiocr: no reintentar en cada búsqueda */
     if (cfg.verbose) fprintf(stderr, "modelos cargados%s: %.0f ms\n", ocr_en_gpu(ocr) ? " (GPU)" : "", ms() - t);
     return 0;
 }
@@ -1558,6 +1576,16 @@ static void accion_tray(int que)
 }
 
 /* ---------- archivos ---------- */
+
+/* Los de mida + VOCR6: los que bajó meikipop (su proveedor «mida + VOCR6») o «make modelos-mida». */
+static int modelo_mida(const char *archivo, char *o, size_t cap)
+{
+    snprintf(o, cap, "%.3000s/meikipop/models/mida_vocr6/%.200s", plat_dir_datos(), archivo);
+    if (!access(o, R_OK)) return 0;
+    char rel[256];
+    snprintf(rel, sizeof rel, "modelos/%s", archivo);
+    return datos_hay(rel, o, cap);
+}
 
 /* Busca datos en ~/.local/share/yomiocr, al lado del ejecutable (data/) y en /usr/share/yomiocr. */
 /* Los modelos: los de meikipop (caché de huggingface) o los bajados con «make modelos». */

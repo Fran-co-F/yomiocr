@@ -30,12 +30,15 @@ typedef struct {
 
 typedef struct Ocr Ocr;
 
+enum { OCR_MEIKI, OCR_MIDA }; /* modelos de meikiocr, o mida + VOCR6 (ver ocr_mida.c) */
+
 typedef struct {
+    int motor;              /* OCR_MEIKI u OCR_MIDA: de qué son los tres modelos de ocr_abrir */
     int hilos;              /* hilos de onnxruntime por sesión; 0 = auto (hasta 8) */
     const char *plugin_gpu; /* ruta del plugin WebGPU de onnxruntime para la detección, o NULL: todo en la CPU */
 } OcrOpciones;
 
-/* Detector, reconocedor horizontal y vertical de meikiocr; op puede ser NULL (todo por defecto).
+/* Detector, reconocedor horizontal y vertical del motor op->motor (meikiocr si op es NULL).
  * modelo_vrec puede ser NULL: entonces se ignoran las columnas verticales.
  * Si el plugin de GPU no carga o no encuentra placa, sigue en la CPU (y lo avisa). */
 Ocr *ocr_abrir(const char *modelo_det, const char *modelo_rec, const char *modelo_vrec, const OcrOpciones *op);

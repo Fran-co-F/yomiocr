@@ -28,7 +28,7 @@ PROTOS  = wlr-layer-shell-unstable-v1 wlr-screencopy-unstable-v1 ext-background-
 PROTO_H = $(PROTOS:%=build/%-client-protocol.h)
 PROTO_O = $(PROTOS:%=build/%-protocol.o)
 # Portable (src/) y lo de Linux (src/linux/: Wayland, Hyprland, evdev, D-Bus). Ver src/plat.h.
-OBJS    = ocrpop ajustes tema anki ocr imagen texto dic deconj buscar diccionarios
+OBJS    = ocrpop ajustes tema anki ocr ocr_mida imagen texto dic deconj buscar diccionarios
 PLAT    = plat archivos fuentes wl captura hypr tecla tray portal
 
 all: yomiocr
@@ -45,7 +45,9 @@ build/%-client-protocol.h: proto/%.xml | build
 build/%-protocol.c: proto/%.xml | build
 	wayland-scanner private-code $< $@
 
-build/ocr.o: src/ocr.c src/ocr.h src/imagen.h | build
+build/ocr.o: src/ocr.c src/ocr.h src/ocr_interno.h src/imagen.h | build
+	$(CC) $(CFLAGS) $(ORT_CFLAGS) -c -o $@ $<
+build/ocr_mida.o: src/ocr_mida.c src/ocr.h src/ocr_interno.h src/imagen.h | build
 	$(CC) $(CFLAGS) $(ORT_CFLAGS) -c -o $@ $<
 build/%.o: src/%.c src/*.h $(PROTO_H) | build
 	$(CC) $(CFLAGS) -c -o $@ $<
@@ -151,6 +153,20 @@ gpu:
 	install -Dm755 third_party/webgpu/onnxruntime_ep_webgpu/libonnxruntime_providers_webgpu.so \
 	  $(DATOS)/libonnxruntime_providers_webgpu.so
 
+# Opcional: el otro motor de OCR, mida + VOCR6 (como el proveedor de meikipop): detector de
+# rtr46/mida y reconocedor VOCR6 de bee-san/vita-vn-ocr. Los pesos de VOCR6 son de uso NO comercial.
+MIDA_HF = https://huggingface.co/rtr46
+modelos-mida:
+	rm -rf build/mida && mkdir -p build/mida $(DATOS)/modelos
+	cd build/mida && curl -fLO $(MIDA_HF)/mida/resolve/main/mida_l_alpha_v0.0.2.onnx \
+	  && curl -fLO $(MIDA_HF)/vocr6/resolve/main/VOCR6.2_L_fast.onnx \
+	  && curl -fLO $(MIDA_HF)/vocr6/resolve/main/VOCR6_V_fast.onnx \
+	  && printf '%s  %s\n' \
+	     7a09988b2596ef3fda2e5dfa815bfebbba6d3dcc385cc905cbb329cd8c95a4fa mida_l_alpha_v0.0.2.onnx \
+	     3084fb3bd1332832c872009d869d267d5acd1bd69d26c80f742aa2f31a80c938 VOCR6.2_L_fast.onnx \
+	     080f0651fe2f23e87befea16995c21089e02da85be96b6189c26c2ab413ac5eb VOCR6_V_fast.onnx | sha256sum -c
+	install -m644 build/mida/*.onnx $(DATOS)/modelos/
+
 # Diccionarios: se agregan desde «yomiocr -c», pestaña Diccionarios. Opcional, desde la terminal
 # (queda instalado como el diccionario inicial):
 #   make diccionario DIC=~/Descargas/jitendex-yomitan.zip
@@ -196,4 +212,4 @@ test: | build/linux
 	  $(shell pkg-config --cflags --libs json-c) -ljpeg -lm -o build/test_core
 	./build/test_core
 
-.PHONY: win win-deps win-instalador all clean install uninstall modelos gpu diccionario test
+.PHONY: win win-deps win-instalador all clean install uninstall modelos modelos-mida gpu diccionario test

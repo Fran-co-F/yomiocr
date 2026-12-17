@@ -23,7 +23,7 @@
 #include "utf8.h"
 
 Ajustes aj = {
-    .tecla = "shift", .px_titulo = 22, .px_glosa = 15, .ancho = 460, .alto_max = 560, .max_resultados = 10, .descargar_min = 5, .cerrar_seg = 4, .zona = "1280x720", .tema = "yomiocr", .opacidad = 96, .blur = 1,
+    .tecla = "shift", .px_titulo = 22, .px_glosa = 15, .ancho = 460, .alto_max = 560, .max_resultados = 10, .descargar_min = 5, .cerrar_seg = 4, .motor_ocr = "meikiocr", .zona = "1280x720", .tema = "yomiocr", .opacidad = 96, .blur = 1,
     .color_fondo = "#1c1c25", .color_texto = "#e3e3e8", .color_acento = "#8a8ab8",
     .anki = 0, .anki_url = "http://127.0.0.1:8765", .mazo = "Default", .modelo = "Basic",
     .c_palabra = "Front", .c_significado = "Back", .modo_imagen = "paragraph", .etiquetas = "yomiocr",
@@ -57,6 +57,8 @@ static const char *const temas_n[] = {"yomiocr", "del sistema (noctalia)", "prop
 /* en el orden de BUSCAR_... de plat.h */
 static const char *const teclas[] = {"shift", "ctrl", "alt", "raton_atras", "raton_adelante", NULL};
 static const char *const teclas_n[] = {"Shift", "Ctrl", "Alt", "mouse: botón de atrás", "mouse: botón de adelante", NULL};
+static const char *const motores[] = {"meikiocr", "mida", NULL};
+static const char *const motores_n[] = {"meikiocr", "mida + VOCR6", NULL};
 static const char *const alcances[] = {"1", "0", NULL};
 static const char *const alcances_n[] = {"en el mazo", "en toda la colección", NULL};
 
@@ -80,6 +82,7 @@ static const Fila filas[] = {
     {"color_acento", "Color: acento", "", COLOR, 0, S(color_acento)},
 
     {"descargar_min", "Descargar los modelos sin uso tras", "min", NUM, P_OCR, &aj.descargar_min, 0, 60, 1},
+    {"motor_ocr", "Motor", "", OPCION, P_OCR, S(motor_ocr), .valores = motores, .nombres = motores_n},
     {"ocr_gpu", "Detección en la GPU", "", SINO, P_OCR, &aj.ocr_gpu},
     {"hilos_ocr", "Hilos en la CPU", "", NUM, P_OCR, &aj.hilos_ocr, 0, 32, 1},
 
@@ -245,7 +248,7 @@ int ajustes_guardar(void)
 #define W (W_FILAS + W_PREV)
 #define FILA_ALTO 34
 #define Y_FILAS 100
-#define NFILAS_PESTANA 16 /* Popup: 16 con tema propio (13 sin); OCR: 3; Anki: 14 */
+#define NFILAS_PESTANA 16 /* Popup: 16 con tema propio (13 sin); OCR: 4; Anki: 14 */
 #define ALTO (Y_FILAS + NFILAS_PESTANA * FILA_ALTO + 96)
 #define X_CTRL (W_FILAS - 20 - 260) /* donde empiezan los controles */
 #define W_CTRL 260
@@ -783,8 +786,9 @@ static void componer_ventana(void)
     float y = Y_FILAS + NFILAS_PESTANA * FILA_ALTO + 8;
     if (pestana == P_POPUP && tema_problema()[0]) texto(tema_problema(), 13, C_MAL, 20, y + 2, W_FILAS - 40);
     if (pestana == P_OCR)
-        texto("La GPU (plugin de «make gpu») gana poco con modelos tan chicos. Los cambios se usan desde la "
-              "próxima búsqueda.",
+        texto("«mida + VOCR6» lee mejor (sobre todo en vertical) y es el doble de rápido; sus modelos se "
+              "bajan con «make modelos-mida» y son de uso no comercial. La GPU (plugin de «make gpu») gana poco "
+              "con modelos tan chicos. Los cambios se usan desde la próxima búsqueda.",
               13, C_TENUE, 20, y + 2, W_FILAS - 40);
     if (pestana == P_ANKI) {
         boton(20, y, 200, 30, B_PROBAR, -1, listas_cargadas ? "Probar Anki" : "Conectar con Anki");

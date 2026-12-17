@@ -13,6 +13,7 @@ typedef struct {
     int ancho, alto_max;      /* píxeles lógicos */
     int max_resultados;
     int descargar_min;        /* minutos sin buscar hasta descargar los modelos (0 = nunca: se cargan al arrancar) */
+    char motor_ocr[16];       /* meikiocr o mida (mida + VOCR6, ver ocr_mida.c) */
     int ocr_gpu;              /* la detección en la GPU (plugin WebGPU de onnxruntime) */
     int hilos_ocr;            /* hilos de onnxruntime en la CPU (0 = auto: hasta 8) */
     char zona[16];            /* "pantalla" o "AxB": zona lógica alrededor del mouse que se lee */
