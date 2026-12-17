@@ -92,6 +92,7 @@ struct SupPlat {
     struct wl_output *salida; /* popup: dónde se creó */
     int oculta;               /* popup sin mostrar: el próximo sup_popup hace el commit inicial */
     int muerta;               /* recibió closed */
+    int pedido_w, pedido_h;   /* popup: el último set_size (0 = ninguno) */
 };
 
 /* Ajusta el buffer EGL al tamaño lógico × escala, y le dice al compositor (viewporter) que ese buffer
@@ -171,6 +172,10 @@ static void ls_configure(void *data, struct zwlr_layer_surface_v1 *ls, uint32_t 
     /* Uno que quedó en viaje de antes de ocultarlo (p. ej. un cambio de tamaño): dibujar ahora
      * adjuntaría un buffer a la superficie desmapeada, y eso es un error de protocolo. */
     if (s->p && s->p->oculta) return;
+    /* Otro que no es la respuesta a nuestro set_size: cuando otra capa del monitor hace su primer
+     * commit, Hyprland reacomoda todas y a esta (si todavía no hizo el suyo) le manda el monitor
+     * entero. Dibujarlo sería un cuadro del popup a pantalla completa; el bueno llega enseguida. */
+    if (s->p->pedido_w && ((int)w != s->p->pedido_w || (int)h != s->p->pedido_h)) return;
     zwlr_layer_surface_v1_ack_configure(ls, serial);
     s->w = (int)w;
     s->h = (int)h;
@@ -264,10 +269,8 @@ static void popup_listo(Sup *s, const Monitor *m, int w, int h)
     }
     sup_crear(s, salida, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT, w, h, m->escala);
     s->p->oculta = 1;
-    /* la superficie EGL ya, con un tamaño cualquiera: el configure la deja del tamaño justo */
-    s->w = w;
-    s->h = h;
-    tamano_buffer(s);
+    /* La superficie EGL no: se crea en el primer configure, ya del tamaño justo (cuesta menos de
+     * 1 ms). Creada antes con otro tamaño y agrandada después, el primer cuadro salía vacío. */
 }
 
 void sup_preparar(Sup *s, const Monitor *m) { popup_listo(s, m, 1, 1); }
@@ -292,6 +295,7 @@ void sup_popup(Sup *s, const Monitor *m, int x, int y, int w, int h)
     zwlr_layer_surface_v1_set_margin(s->p->ls, y, 0, 0, x);
     if (!s->configurado || w != s->w || h != s->h) {
         zwlr_layer_surface_v1_set_size(s->p->ls, (uint32_t)w, (uint32_t)h);
+        s->p->pedido_w = w, s->p->pedido_h = h;
         wl_surface_commit(s->p->wl); /* el configure que vuelve dispara refrescar() */
     } else {
         sup_pintar(s); /* el commit del dibujo lleva también el margen nuevo */

@@ -765,9 +765,7 @@ static void refrescar(Sup *s)
 /* ---------- la palabra resaltada en pantalla (como la selección de Yomitan) ---------- */
 
 /* Una superficie aparte, que el mouse atraviesa, sobre los caracteres de la coincidencia más larga:
- * el color de acento del tema, translúcido. Se oculta con el popup, así nunca sale en una captura.
- * No se prepara al apretar la tecla como el popup: creada en ese momento, Hyprland no la mostraba
- * en la primera búsqueda (sí en las siguientes); se crea al primer resaltado y después se reusa. */
+ * el color de acento del tema, translúcido. Se oculta con el popup, así nunca sale en una captura. */
 #define MAX_MARCAS 4
 static struct {
     float x, y, w, h; /* lógicos, relativos a la superficie */
@@ -958,6 +956,7 @@ static void escanear(void)
         return;
     }
     sup_preparar(&popup, &mon); /* si hay que crearlo, ahora y no después del OCR */
+    if (aj.resaltar && plat_transparencia()) sup_preparar(&marca, &mon);
     if (asegurar_ocr()) return;
     static char mon_ant[32];
     static int ox_ant = -1, oy_ant;
