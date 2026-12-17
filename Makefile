@@ -139,6 +139,18 @@ modelos:
 	curl -fL -o $(DATOS)/modelos/meiki.text.rec.v0.vertical.32x480.onnx \
 	  $(HF)/meiki.txt.recognition.v0/resolve/main/meiki.text.rec.v0.vertical.32x480.onnx
 
+# Opcional: el plugin WebGPU de onnxruntime (Microsoft, MIT), para la opción «Detección en la GPU». En
+# Linux corre sobre Vulkan, sin ROCm ni CUDA. Queda junto a los modelos.
+WEBGPU_WHL = onnxruntime_ep_webgpu-0.6.0-py3-none-manylinux_2_28_x86_64.whl
+WEBGPU_URL = https://files.pythonhosted.org/packages/98/57/656e7b4071d754674fc9f749bcd9dc0229efc685b084ca71932a34d7cad4/$(WEBGPU_WHL)
+WEBGPU_SHA = 791d991f2779ae23cdd273d4689413e798080cfa4b736012ec53da8cd14a7c79
+gpu:
+	mkdir -p third_party/webgpu $(DATOS)
+	cd third_party/webgpu && curl -sfLO $(WEBGPU_URL) && echo "$(WEBGPU_SHA)  $(WEBGPU_WHL)" | sha256sum -c \
+	  && python3 -I -c "import zipfile; zipfile.ZipFile('$(WEBGPU_WHL)').extractall('.')"
+	install -Dm755 third_party/webgpu/onnxruntime_ep_webgpu/libonnxruntime_providers_webgpu.so \
+	  $(DATOS)/libonnxruntime_providers_webgpu.so
+
 # Diccionarios: se agregan desde «yomiocr -c», pestaña Diccionarios. Opcional, desde la terminal
 # (queda instalado como el diccionario inicial):
 #   make diccionario DIC=~/Descargas/jitendex-yomitan.zip
@@ -184,4 +196,4 @@ test: | build/linux
 	  $(shell pkg-config --cflags --libs json-c) -ljpeg -lm -o build/test_core
 	./build/test_core
 
-.PHONY: win win-deps win-instalador all clean install uninstall modelos diccionario test
+.PHONY: win win-deps win-instalador all clean install uninstall modelos gpu diccionario test

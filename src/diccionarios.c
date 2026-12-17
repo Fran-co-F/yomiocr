@@ -43,6 +43,7 @@ static int buscar_datos(const char *nombre, char *o, size_t cap, int avisar)
 }
 
 int datos_ruta(const char *nombre, char *o, size_t cap) { return buscar_datos(nombre, o, cap, 1); }
+int datos_hay(const char *nombre, char *o, size_t cap) { return buscar_datos(nombre, o, cap, 0); }
 
 void dics_nombre_corto(const char *nombre, char *o, size_t cap)
 {

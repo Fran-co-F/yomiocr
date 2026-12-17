@@ -8,3 +8,4 @@
 /modelos/
 compile_flags.txt
 /third_party/win/
+/third_party/webgpu/

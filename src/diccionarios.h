@@ -37,4 +37,5 @@ void dics_nombre_corto(const char *nombre, char *o, size_t cap);
 /* Busca un archivo de datos instalado (deconjugator.json, importar.py...): en
  * ~/.local/share/yomiocr, junto al binario (data/) y en /usr/share/yomiocr. */
 int datos_ruta(const char *nombre, char *o, size_t cap);
+int datos_hay(const char *nombre, char *o, size_t cap); /* igual, sin avisar si no está */
 #endif

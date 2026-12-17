@@ -15,6 +15,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include "onnxruntime_c_api.h"
 #ifdef _WIN32
@@ -22,6 +25,7 @@
 #include <wchar.h>
 __declspec(dllimport) int __stdcall MultiByteToWideChar(unsigned cp, unsigned long fl, const char *s, int n,
                                                        wchar_t *w, int nw);
+__declspec(dllimport) unsigned long __stdcall GetActiveProcessorCount(unsigned short grupo);
 #define CP_UTF8 65001
 #endif
 
@@ -44,6 +48,9 @@ static const OrtApi *ort;
 
 struct Ocr {
     OrtEnv *env;
+    const OrtEpDevice *gpu; /* el dispositivo WebGPU, si se pidió y anduvo */
+    int plugin;             /* el plugin quedó registrado en env */
+    int hilos;
     OrtSession *det, *rec, *vrec; /* vrec puede faltar: entonces no hay vertical */
     OrtMemoryInfo *mem;
     float *tensor_det; /* 3*544*960, reutilizado */
@@ -62,12 +69,17 @@ struct Ocr {
         }                                                                                                          \
     } while (0)
 
-static OrtSession *abrir_sesion(Ocr *o, const char *ruta)
+static OrtSession *abrir_sesion_en(Ocr *o, const char *ruta, int gpu, int hilos)
 {
     OrtSessionOptions *op = NULL;
     OrtSession *s = NULL;
     OrtStatus *st = ort->CreateSessionOptions(&op);
     if (!st) st = ort->SetSessionGraphOptimizationLevel(op, ORT_ENABLE_ALL);
+    if (hilos < 0) hilos = o->hilos;
+    if (!st && hilos > 0) st = ort->SetIntraOpNumThreads(op, hilos);
+    if (!st) st = ort->SetInterOpNumThreads(op, 1);
+    /* En la GPU: lo que el plugin no sepa hacer (el armado final de las cajas) queda en la CPU. */
+    if (!st && gpu && o->gpu) st = ort->SessionOptionsAppendExecutionProvider_V2(op, o->env, &o->gpu, 1, NULL, NULL, 0);
     /* Sin "spinning": los hilos no quedan girando en vacío entre consultas (CPU en reposo = 0%). */
     if (!st) st = ort->AddSessionConfigEntry(op, "session.intra_op.allow_spinning", "0");
     if (!st) st = ort->AddSessionConfigEntry(op, "session.inter_op.allow_spinning", "0");
@@ -92,7 +104,46 @@ static OrtSession *abrir_sesion(Ocr *o, const char *ruta)
     return s;
 }
 
-Ocr *ocr_abrir(const char *modelo_det, const char *modelo_rec, const char *modelo_vrec)
+static OrtSession *ocr_sesion(Ocr *o, const char *ruta, int gpu, int hilos)
+{
+    OrtSession *s = abrir_sesion_en(o, ruta, gpu, hilos);
+    if (!s && gpu && o->gpu) {
+        const char *b = strrchr(ruta, '/');
+        fprintf(stderr, "GPU: %s no anduvo ahí; va en la CPU\n", b ? b + 1 : ruta);
+        s = abrir_sesion_en(o, ruta, 0, hilos);
+    }
+    return s;
+}
+
+static OrtSession *abrir_sesion(Ocr *o, const char *ruta, int gpu) { return ocr_sesion(o, ruta, gpu, -1); }
+
+/* Registra el plugin WebGPU y busca su dispositivo. Si algo falla, o->gpu queda en NULL. */
+static void abrir_gpu(Ocr *o, const char *plugin)
+{
+#ifdef _WIN32
+    wchar_t ruta[1024];
+    if (!MultiByteToWideChar(CP_UTF8, 0, plugin, -1, ruta, 1024)) return;
+#else
+    const char *ruta = plugin;
+#endif
+    OrtStatus *st = ort->RegisterExecutionProviderLibrary(o->env, "webgpu", ruta);
+    const OrtEpDevice *const *dev = NULL;
+    size_t n = 0;
+    if (!st) {
+        o->plugin = 1;
+        st = ort->GetEpDevices(o->env, &dev, &n);
+    }
+    if (st) {
+        fprintf(stderr, "GPU: %s; sigo en la CPU\n", ort->GetErrorMessage(st));
+        ort->ReleaseStatus(st);
+        return;
+    }
+    for (size_t i = 0; i < n && !o->gpu; i++)
+        if (strstr(ort->EpDevice_EpName(dev[i]), "WebGpu")) o->gpu = dev[i];
+    if (!o->gpu) fprintf(stderr, "GPU: el plugin no encontró ninguna placa (¿falta Vulkan?); sigo en la CPU\n");
+}
+
+Ocr *ocr_abrir(const char *modelo_det, const char *modelo_rec, const char *modelo_vrec, const OcrOpciones *op)
 {
     ort = OrtGetApiBase()->GetApi(ORT_API_VERSION);
     if (!ort) {
@@ -109,15 +160,25 @@ Ocr *ocr_abrir(const char *modelo_det, const char *modelo_rec, const char *model
         ocr_cerrar(o);
         return NULL;
     }
+    if (op) o->hilos = op->hilos;
+    if (o->hilos <= 0) { /* auto: hasta 8. Medido: más no acelera y lo que elige onnxruntime va peor */
+#ifdef _WIN32
+        long n = (long)GetActiveProcessorCount(0xFFFF);
+#else
+        long n = sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+        o->hilos = n < 1 ? 1 : n > 8 ? 8 : (int)n;
+    }
+    if (op && op->plugin_gpu) abrir_gpu(o, op->plugin_gpu);
     o->tensor_det = malloc(sizeof(float) * 3 * DET_W * DET_H);
     o->tensor_rec = malloc(sizeof(float) * 3 * REC_W * REC_H);
     o->tensor_vrec = malloc(sizeof(float) * 3 * VREC_W * VREC_H);
-    if (!o->tensor_det || !o->tensor_rec || !o->tensor_vrec || !(o->det = abrir_sesion(o, modelo_det)) ||
-        !(o->rec = abrir_sesion(o, modelo_rec))) {
+    if (!o->tensor_det || !o->tensor_rec || !o->tensor_vrec || !(o->det = abrir_sesion(o, modelo_det, 1)) ||
+        !(o->rec = abrir_sesion(o, modelo_rec, 0))) { /* reconocer: en la CPU es más rápido (medido) */
         ocr_cerrar(o);
         return NULL;
     }
-    if (modelo_vrec && !(o->vrec = abrir_sesion(o, modelo_vrec)))
+    if (modelo_vrec && !(o->vrec = abrir_sesion(o, modelo_vrec, 0)))
         fprintf(stderr, "sin modelo vertical: solo se lee texto horizontal\n");
     return o;
 }
@@ -128,6 +189,10 @@ void ocr_cerrar(Ocr *o)
     if (o->det) ort->ReleaseSession(o->det);
     if (o->rec) ort->ReleaseSession(o->rec);
     if (o->vrec) ort->ReleaseSession(o->vrec);
+    if (o->plugin) {
+        OrtStatus *st = ort->UnregisterExecutionProviderLibrary(o->env, "webgpu");
+        if (st) ort->ReleaseStatus(st);
+    }
     if (o->mem) ort->ReleaseMemoryInfo(o->mem);
     if (o->env) ort->ReleaseEnv(o->env);
     free(o->tensor_det);
@@ -189,6 +254,31 @@ static int correr(Ocr *o, OrtSession *s, float *tensor, int tw, int th, int64_t 
     ORT(st, -1);
     return 0;
 }
+
+void ocr_calentar(Ocr *o)
+{
+    static const char *const salidas_det[3] = {"labels", "boxes", "scores"};
+    static const char *const salidas_rec[3] = {"char_codes", "boxes", "scores"};
+    OrtValue *sal[3];
+    memset(o->tensor_det, 0, sizeof(float) * 3 * DET_W * DET_H);
+    memset(o->tensor_rec, 0, sizeof(float) * 3 * REC_W * REC_H);
+    memset(o->tensor_vrec, 0, sizeof(float) * 3 * VREC_W * VREC_H);
+    struct {
+        OrtSession *s;
+        float *t;
+        int w, h;
+        const char *const *nombres;
+    } m[3] = {{o->det, o->tensor_det, DET_W, DET_H, salidas_det},
+              {o->rec, o->tensor_rec, REC_W, REC_H, salidas_rec},
+              {o->vrec, o->tensor_vrec, VREC_W, VREC_H, salidas_rec}};
+    for (int i = 0; i < 3; i++) {
+        if (!m[i].s || correr(o, m[i].s, m[i].t, m[i].w, m[i].h, m[i].w, m[i].h, m[i].nombres, sal)) continue;
+        for (int j = 0; j < 3; j++)
+            if (sal[j]) ort->ReleaseValue(sal[j]);
+    }
+}
+
+int ocr_en_gpu(const Ocr *o) { return o && o->gpu; }
 
 static int cmp_y(const void *a, const void *b) { return ((const Linea *)a)->y0 - ((const Linea *)b)->y0; }
 

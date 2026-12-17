@@ -33,6 +33,7 @@ Ajustes aj = {
 /* ---------- la tabla: archivo, ventana y límites salen de acá ---------- */
 
 enum { NUM, SINO, OPCION, LISTA, TEXTO, COLOR };
+enum { P_POPUP, P_ANKI, P_DICS, P_OCR }; /* pestañas (en pantalla: Popup, OCR, Anki, Diccionarios) */
 enum { L_MAZOS, L_MODELOS, L_CAMPOS }; /* listas que se le piden a Anki */
 
 typedef struct {
@@ -67,7 +68,6 @@ static const Fila filas[] = {
     {"ancho", "Ancho del popup", "px", NUM, 0, &aj.ancho, 300, 900, 20},
     {"alto_max", "Alto máximo del popup", "px", NUM, 0, &aj.alto_max, 200, 1200, 40},
     {"resultados", "Entradas como máximo", "", NUM, 0, &aj.max_resultados, 1, 20, 1},
-    {"descargar_min", "Descargar el OCR sin uso tras", "min", NUM, 0, &aj.descargar_min, 0, 60, 1},
     {"zona", "Zona que se lee", "", OPCION, 0, S(zona), .valores = zonas, .nombres = zonas_n},
     {"tema", "Colores", "", OPCION, 0, S(tema), .valores = temas, .nombres = temas_n},
     {"opacidad", "Opacidad del fondo", "%", NUM, 0, &aj.opacidad, 50, 100, 2},
@@ -78,6 +78,10 @@ static const Fila filas[] = {
     {"color_fondo", "Color: fondo", "", COLOR, 0, S(color_fondo)},
     {"color_texto", "Color: texto", "", COLOR, 0, S(color_texto)},
     {"color_acento", "Color: acento", "", COLOR, 0, S(color_acento)},
+
+    {"descargar_min", "Descargar los modelos sin uso tras", "min", NUM, P_OCR, &aj.descargar_min, 0, 60, 1},
+    {"ocr_gpu", "Detección en la GPU", "", SINO, P_OCR, &aj.ocr_gpu},
+    {"hilos_ocr", "Hilos en la CPU", "", NUM, P_OCR, &aj.hilos_ocr, 0, 32, 1},
 
     {"anki", "Botones de Anki", "", SINO, 1, &aj.anki},
     {"anki_url", "AnkiConnect", "", TEXTO, 1, S(anki_url)},
@@ -225,8 +229,8 @@ int ajustes_guardar(void)
     fprintf(f, "# yomiocr: se edita con «yomiocr -c» (o a mano; se relee al apretar la tecla para buscar)\n");
     for (int i = 0; i < NFILAS; i++) {
         const Fila *fl = &filas[i];
-        if (i == 0) fprintf(f, "\n[popup]\n");
-        if (i && fl->pestana != filas[i - 1].pestana) fprintf(f, "\n[anki]\n");
+        if (!i || fl->pestana != filas[i - 1].pestana)
+            fprintf(f, "\n[%s]\n", fl->pestana == P_OCR ? "ocr" : fl->pestana == P_ANKI ? "anki" : "popup");
         if (fl->tipo == NUM || fl->tipo == SINO || (fl->tipo == OPCION && fl->v)) fprintf(f, "%s = %d\n", fl->clave, *fl->v);
         else fprintf(f, "%s = %s\n", fl->clave, fl->s);
     }
@@ -241,7 +245,7 @@ int ajustes_guardar(void)
 #define W (W_FILAS + W_PREV)
 #define FILA_ALTO 34
 #define Y_FILAS 100
-#define NFILAS_PESTANA 14 /* pestaña Popup: 13 (con tema propio); pestaña Anki: 14 */
+#define NFILAS_PESTANA 16 /* Popup: 16 con tema propio (13 sin); OCR: 3; Anki: 14 */
 #define ALTO (Y_FILAS + NFILAS_PESTANA * FILA_ALTO + 96)
 #define X_CTRL (W_FILAS - 20 - 260) /* donde empiezan los controles */
 #define W_CTRL 260
@@ -594,6 +598,7 @@ static const char *mostrado(const Fila *f, char *buf, size_t cap)
 {
     if (f->tipo == NUM) {
         if ((f->v == &aj.descargar_min || f->v == &aj.cerrar_seg) && !*f->v) return "nunca";
+        if (f->v == &aj.hilos_ocr && !*f->v) return "auto";
         snprintf(buf, cap, "%d %s", *f->v, f->unidad);
         return buf;
     }
@@ -730,10 +735,11 @@ static void componer_ventana(void)
     nrects = 0;
     componer_vista();
     texto("yomiocr · configuración", 20, C_TXT, 20, 14, 0);
-    boton(20, 52, 120, 30, B_PESTANA, 0, "Popup");
-    boton(146, 52, 120, 30, B_PESTANA, 1, "Anki");
-    boton(272, 52, 150, 30, B_PESTANA, 2, "Diccionarios");
-    if (pestana == 2) componer_dics();
+    boton(20, 52, 110, 30, B_PESTANA, P_POPUP, "Popup");
+    boton(136, 52, 90, 30, B_PESTANA, P_OCR, "OCR");
+    boton(232, 52, 110, 30, B_PESTANA, P_ANKI, "Anki");
+    boton(348, 52, 150, 30, B_PESTANA, P_DICS, "Diccionarios");
+    if (pestana == P_DICS) componer_dics();
     int k = 0;
     for (int i = 0; i < NFILAS; i++) {
         const Fila *f = &filas[i];
@@ -775,14 +781,18 @@ static void componer_ventana(void)
         }
     }
     float y = Y_FILAS + NFILAS_PESTANA * FILA_ALTO + 8;
-    if (pestana == 0 && tema_problema()[0]) texto(tema_problema(), 13, C_MAL, 20, y + 2, W_FILAS - 40);
-    if (pestana == 1) {
+    if (pestana == P_POPUP && tema_problema()[0]) texto(tema_problema(), 13, C_MAL, 20, y + 2, W_FILAS - 40);
+    if (pestana == P_OCR)
+        texto("La GPU (plugin de «make gpu») gana poco con modelos tan chicos. Los cambios se usan desde la "
+              "próxima búsqueda.",
+              13, C_TENUE, 20, y + 2, W_FILAS - 40);
+    if (pestana == P_ANKI) {
         boton(20, y, 200, 30, B_PROBAR, -1, listas_cargadas ? "Probar Anki" : "Conectar con Anki");
         const char *m = estado_anki[0] ? estado_anki
                                        : "Abrí Anki y tocá «Conectar» para elegir mazo, tipo de nota y campos de listas.";
         texto(m, 13, anki_bien < 0 ? C_TENUE : anki_bien ? C_OK : C_MAL, 232, y + 2, W_FILAS - 252);
     }
-    if (pestana != 2) { /* en Diccionarios, lugar para mensajes largos (errores del importador) */
+    if (pestana != P_DICS) { /* en Diccionarios, lugar para mensajes largos (errores del importador) */
         char pie[600];
         snprintf(pie, sizeof pie, "Se guarda solo en %s", ajustes_ruta());
         texto(pie, 12, C_TENUE, 20, ALTO - 30, W - 40);

@@ -30,8 +30,20 @@ typedef struct {
 
 typedef struct Ocr Ocr;
 
-/* modelo_vrec puede ser NULL: entonces se ignoran las columnas verticales. */
-Ocr *ocr_abrir(const char *modelo_det, const char *modelo_rec, const char *modelo_vrec);
+typedef struct {
+    int hilos;              /* hilos de onnxruntime por sesión; 0 = auto (hasta 8) */
+    const char *plugin_gpu; /* ruta del plugin WebGPU de onnxruntime para la detección, o NULL: todo en la CPU */
+} OcrOpciones;
+
+/* Detector, reconocedor horizontal y vertical de meikiocr; op puede ser NULL (todo por defecto).
+ * modelo_vrec puede ser NULL: entonces se ignoran las columnas verticales.
+ * Si el plugin de GPU no carga o no encuentra placa, sigue en la CPU (y lo avisa). */
+Ocr *ocr_abrir(const char *modelo_det, const char *modelo_rec, const char *modelo_vrec, const OcrOpciones *op);
+/* Corre cada modelo una vez con una imagen vacía: la primera corrida es la lenta (reserva memoria
+ * y, en la GPU, compila los shaders). Para hacerla antes de que alguien busque algo. */
+void ocr_calentar(Ocr *o);
+/* 1 si la detección corre en la GPU. */
+int ocr_en_gpu(const Ocr *o);
 /* Descarga los modelos y devuelve la memoria al sistema. */
 void ocr_cerrar(Ocr *o);
 /* Detecta líneas (ordenadas de arriba a abajo). Devuelve cuántas escribió en out. */

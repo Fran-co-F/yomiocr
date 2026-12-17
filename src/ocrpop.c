@@ -181,7 +181,7 @@ static Boton botones[16];
 static int nbotones;
 
 static int prueba;
-enum { T_SEGUIR, T_DESCARGA, T_CERRAR }; /* timers */
+enum { T_SEGUIR, T_DESCARGA, T_CERRAR, T_PRECARGA }; /* timers */
 
 static double ms(void) { return plat_ms(); }
 
@@ -197,13 +197,54 @@ static void cierre(int poner) { plat_timer(T_CERRAR, poner && cierre_auto && aj.
 
 /* ---------- modelos bajo demanda ---------- */
 
+#ifdef _WIN32
+#define PLUGIN_GPU "onnxruntime_providers_webgpu.dll"
+#else
+#define PLUGIN_GPU "libonnxruntime_providers_webgpu.so"
+#endif
+static int ocr_gpu, ocr_hilos; /* con qué opciones se cargó ocr */
+
+static int opciones_cambiaron(void)
+{
+    return ocr_gpu != aj.ocr_gpu || ocr_hilos != aj.hilos_ocr;
+}
+
 static int asegurar_ocr(void)
 {
+    if (ocr && opciones_cambiaron()) { /* cambiaron en la configuración */
+        ocr_cerrar(ocr);
+        ocr = NULL;
+    }
     if (ocr) return 0;
     double t = ms();
-    if (!(ocr = ocr_abrir(ruta_det, ruta_rec, ruta_vrec[0] ? ruta_vrec : NULL))) return -1;
-    if (cfg.verbose) fprintf(stderr, "modelos cargados: %.0f ms\n", ms() - t);
+    char plugin[PATH_MAX];
+    OcrOpciones op = {aj.hilos_ocr, NULL};
+    if (aj.ocr_gpu) {
+        if (!datos_hay(PLUGIN_GPU, plugin, sizeof plugin)) op.plugin_gpu = plugin;
+        else fprintf(stderr, "OCR en la GPU: falta %s (make gpu); sigo en la CPU\n", PLUGIN_GPU);
+    }
+    if (!(ocr = ocr_abrir(ruta_det, ruta_rec, ruta_vrec[0] ? ruta_vrec : NULL, &op))) return -1;
+    ocr_gpu = aj.ocr_gpu;
+    ocr_hilos = aj.hilos_ocr;
+    if (cfg.verbose) fprintf(stderr, "modelos cargados%s: %.0f ms\n", ocr_en_gpu(ocr) ? " (GPU)" : "", ms() - t);
     return 0;
+}
+
+/* Con «descargar» en nunca los modelos se cargan apenas arranca (y cuando se cambian las opciones),
+ * con una corrida de prueba: así ni la primera búsqueda espera. Va por timer para no demorar el
+ * arranque ni la ventana de configuración. */
+static void programar_precarga(void)
+{
+    if (!aj.descargar_min && (!ocr || opciones_cambiaron())) plat_timer(T_PRECARGA, 1, 0);
+}
+
+static void precargar(void)
+{
+    if (estado != INACTIVO || aj.descargar_min) return;
+    double t = ms();
+    if (asegurar_ocr()) return;
+    ocr_calentar(ocr);
+    if (cfg.verbose) fprintf(stderr, "precarga y corrida de prueba: %.0f ms\n", ms() - t);
 }
 
 /* Reprograma la descarga: aj.descargar_min después del último uso (0 = nunca). */
@@ -1491,6 +1532,7 @@ static void config_fin(int codigo)
         timer(0);
     }
     usar_tecla();
+    programar_precarga();
 }
 
 static void abrir_config(void)
@@ -1655,6 +1697,7 @@ int main(int argc, char **argv)
 
     int antes = 0, codigo = 0, doble = 0;
     double soltada = -1e9; /* cuándo se soltó la tecla la última vez */
+    programar_precarga();
     while (!salir) {
         int r = plat_esperar(-1);
         if (r < 0) {
@@ -1663,6 +1706,7 @@ int main(int argc, char **argv)
         }
         if (r & PLAT_SALIR) break;
         if (r & (1 << T_DESCARGA)) descargar_ocr();
+        if (r & (1 << T_PRECARGA)) precargar();
         if ((r & (1 << T_CERRAR)) && estado == FIJO && !popup_dentro) {
             ocultar();
             estado = INACTIVO;
