@@ -1845,6 +1845,7 @@ int main(int argc, char **argv)
             escanear();
             programar_descarga();
             timer(1);
+            r |= 1 << T_SEGUIR; /* buscar ya (abajo), sin esperar el primer tick del timer */
         } else if (!ahora && antes && estado == ESCANEANDO) { /* soltado: fijar o terminar */
             soltada = ms();
             if (popup_vivo && (!aj.solo_apretada || doble)) {
