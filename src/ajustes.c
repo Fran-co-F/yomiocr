@@ -23,7 +23,7 @@
 #include "utf8.h"
 
 Ajustes aj = {
-    .tecla = "shift", .px_titulo = 22, .px_glosa = 15, .ancho = 460, .alto_max = 560, .max_resultados = 10, .descargar_min = 5, .cerrar_seg = 4, .motor_ocr = "meikiocr", .zona = "1280x720", .tema = "yomiocr", .opacidad = 96, .blur = 1,
+    .tecla = "shift", .px_titulo = 22, .px_glosa = 15, .ancho = 460, .alto_max = 560, .max_resultados = 10, .descargar_min = 5, .cerrar_seg = 4, .motor_ocr = "meikiocr", .zona = "1280x720", .tema = "yomiocr", .opacidad = 96, .blur = 1, .resaltar = 1,
     .color_fondo = "#1c1c25", .color_texto = "#e3e3e8", .color_acento = "#8a8ab8",
     .anki = 0, .anki_url = "http://127.0.0.1:8765", .mazo = "Default", .modelo = "Basic",
     .c_palabra = "Front", .c_significado = "Back", .modo_imagen = "paragraph", .etiquetas = "yomiocr",
@@ -74,6 +74,7 @@ static const Fila filas[] = {
     {"tema", "Colores", "", OPCION, 0, S(tema), .valores = temas, .nombres = temas_n},
     {"opacidad", "Opacidad del fondo", "%", NUM, 0, &aj.opacidad, 50, 100, 2},
     {"blur", "Difuminar lo de atrás", "", SINO, 0, &aj.blur},
+    {"resaltar", "Resaltar la palabra", "", SINO, 0, &aj.resaltar},
     {"solo_apretada", "Solo con la tecla apretada", "", SINO, 0, &aj.solo_apretada},
     {"cerrar_seg", "Cerrar el popup fijo tras", "s", NUM, 0, &aj.cerrar_seg, 0, 30, 1},
     {"copiar_oracion", "Copiar la oración al soltar la tecla", "", SINO, 0, &aj.copiar_oracion},
@@ -248,7 +249,7 @@ int ajustes_guardar(void)
 #define W (W_FILAS + W_PREV)
 #define FILA_ALTO 34
 #define Y_FILAS 100
-#define NFILAS_PESTANA 16 /* Popup: 16 con tema propio (13 sin); OCR: 4; Anki: 14 */
+#define NFILAS_PESTANA 17 /* Popup: 17 con tema propio (14 sin); OCR: 4; Anki: 14 */
 #define ALTO (Y_FILAS + NFILAS_PESTANA * FILA_ALTO + 96)
 #define X_CTRL (W_FILAS - 20 - 260) /* donde empiezan los controles */
 #define W_CTRL 260

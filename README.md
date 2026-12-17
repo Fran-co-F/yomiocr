@@ -119,6 +119,11 @@ hl.layer_rule({ match = { namespace = "^yomipop$" }, no_anim = true })
   `ext-background-effect-v1` (no hacen falta reglas en Hyprland). Si el compositor no lo ofrece
   (y en Windows), lo hace yomiocr con la captura de la búsqueda: es una foto difuminada de lo que
   había atrás, así que no sigue lo que se mueva después.
+- **Resaltar la palabra**: como la selección de Yomitan en el navegador, la palabra encontrada (la
+  coincidencia más larga, conjugación incluida, aunque siga en el renglón de abajo) queda marcada en
+  pantalla con el color de acento del tema. Es otra capa encima de todo que el mouse atraviesa, y se
+  saca antes de cada captura, así que el OCR nunca la ve. En Windows hace falta DirectComposition
+  (Windows 8 o más nuevo); sin eso no se muestra.
 - **Pestaña OCR**: «Descargar los modelos sin uso tras» libera los modelos (unos 150 MB) cuando
   no se usan; la primera búsqueda después los vuelve a cargar (unos 300 ms). En «nunca» se cargan
   apenas arranca yomiocr, con una corrida de prueba, y ninguna búsqueda espera. «Hilos en la

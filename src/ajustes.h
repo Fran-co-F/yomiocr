@@ -20,6 +20,7 @@ typedef struct {
     char tema[16];            /* yomiocr, sistema (noctalia) o propio (ver tema.h) */
     int opacidad;             /* del fondo del popup, en % */
     int blur;                 /* pedirle al compositor que difumine lo que queda detrás */
+    int resaltar;             /* marcar en pantalla la palabra encontrada, con el color de acento */
     int solo_apretada;        /* el popup se cierra al soltar la tecla (si no, queda fijo para Anki) */
     int cerrar_seg;           /* el popup fijo se cierra solo tras estos segundos si no entrás (0 = nunca) */
     int copiar_oracion;       /* al soltar la tecla, la oración (todo el párrafo) va al portapapeles */

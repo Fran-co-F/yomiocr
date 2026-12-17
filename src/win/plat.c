@@ -172,6 +172,7 @@ struct SupPlat {
 
 static int forma_cursor;
 
+int plat_transparencia(void) { return dcomp; }
 int plat_blur_compositor(void) { return 0; } /* el blur del popup lo hace el programa, desde la captura */
 
 static void cursor_aplicar(void)

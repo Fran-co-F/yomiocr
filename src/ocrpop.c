@@ -173,6 +173,8 @@ static void agrupar(void)
 }
 
 static Sup popup;
+static Sup marca;      /* la palabra resaltada (ver marcar) */
+static int marca_viva;
 static int popup_vivo, popup_x, popup_y, popup_dentro;
 static Glifos glifos;
 static int encima = -1; /* botón bajo el mouse */
@@ -286,6 +288,7 @@ static void descargar_ocr(void)
     pantalla_vigente = 0;
     capturar_liberar();                    /* y los buffers de captura que se guardan entre búsquedas */
     if (!popup_vivo) sup_destruir(&popup); /* y el popup guardado (ver sup_ocultar) */
+    if (!marca_viva) sup_destruir(&marca);
     captura_gen++;
     nlineas = 0; /* las líneas eran de una captura vieja */
     cache_valida = 0;
@@ -759,8 +762,89 @@ static void refrescar(Sup *s)
     sup_pintar(s);
 }
 
+/* ---------- la palabra resaltada en pantalla (como la selección de Yomitan) ---------- */
+
+/* Una superficie aparte, que el mouse atraviesa, sobre los caracteres de la coincidencia más larga:
+ * el color de acento del tema, translúcido. Se oculta con el popup, así nunca sale en una captura.
+ * No se prepara al apretar la tecla como el popup: creada en ese momento, Hyprland no la mostraba
+ * en la primera búsqueda (sí en las siguientes); se crea al primer resaltado y después se reusa. */
+#define MAX_MARCAS 4
+static struct {
+    float x, y, w, h; /* lógicos, relativos a la superficie */
+} marcas[MAX_MARCAS];
+static int nmarcas;
+
+static void pintar_marca(Sup *s)
+{
+    float E = (float)s->escala;
+    uint32_t c = (C_BORDE_FIJO & 0xFFFFFF00u) | 0x5Cu; /* el acento al 36 % */
+    for (int k = 0; k < nmarcas; k++)
+        dibujo_rect(marcas[k].x * E, marcas[k].y * E, marcas[k].w * E, marcas[k].h * E, 3 * E, c);
+}
+
+static void ocultar_marca(void)
+{
+    if (!marca_viva) return;
+    sup_ocultar(&marca);
+    marca_viva = 0;
+}
+
+/* El tramo de caracteres [a, b] del renglón l, en píxeles de la captura: a lo ancho (o alto) del
+ * renglón entero, así todos los caracteres quedan parejos. */
+static int tramo(const Linea *l, int a, int b, int r[][4], int n)
+{
+    if (a > b || n >= MAX_MARCAS) return n;
+    const Car *p = &l->car[a], *q = &l->car[b];
+    if (l->vertical) r[n][0] = l->x0, r[n][1] = p->y0, r[n][2] = l->x1, r[n][3] = q->y1;
+    else r[n][0] = p->x0, r[n][1] = l->y0, r[n][2] = q->x1, r[n][3] = l->y1;
+    return n + 1;
+}
+
+/* Marca los `largo` bytes de texto_linea desde el carácter ci del renglón li; si siguen en el renglón
+ * sig (la palabra cortada, ver seguir_mouse), también el principio de ese. */
+static void marcar(int li, int ci, int largo, int sig)
+{
+    if (!aj.resaltar || !plat_transparencia() || largo <= 0) {
+        ocultar_marca();
+        return;
+    }
+    const Linea *l = &lineas[li];
+    int r[MAX_MARCAS][4], n = 0, fin = offs[ci] + largo, j = ci;
+    while (j + 1 < l->ncar && offs[j + 1] < fin) j++;
+    n = tramo(l, ci, j, r, n);
+    if (fin > offs[l->ncar] && sig >= 0) {
+        const Linea *s = &lineas[sig];
+        int b = offs[l->ncar], k = 0;
+        char u[8];
+        while (k < s->ncar && b < fin) b += utf8_enc(s->car[k++].cp, u);
+        n = tramo(s, 0, k - 1, r, n);
+    }
+    /* a lógicos del monitor, con un píxel de aire alrededor */
+    double e = mon.escala;
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f, q[MAX_MARCAS][4];
+    for (int k = 0; k < n; k++) {
+        q[k][0] = (float)((r[k][0] + cap_ox) / e) - 1, q[k][1] = (float)((r[k][1] + cap_oy) / e) - 1;
+        q[k][2] = (float)((r[k][2] + cap_ox) / e) + 1, q[k][3] = (float)((r[k][3] + cap_oy) / e) + 1;
+        x0 = fminf(x0, q[k][0]), y0 = fminf(y0, q[k][1]), x1 = fmaxf(x1, q[k][2]), y1 = fmaxf(y1, q[k][3]);
+    }
+    int sx = (int)floorf(x0), sy = (int)floorf(y0), sw = (int)ceilf(x1) - sx, sh = (int)ceilf(y1) - sy;
+    if (!n || sw < 2 || sh < 2) {
+        ocultar_marca();
+        return;
+    }
+    for (int k = 0; k < n; k++)
+        marcas[k].x = q[k][0] - (float)sx, marcas[k].y = q[k][1] - (float)sy, marcas[k].w = q[k][2] - q[k][0],
+        marcas[k].h = q[k][3] - q[k][1];
+    nmarcas = n;
+    if (cfg.verbose) fprintf(stderr, "resaltado: %d tramo(s), %dx%d en %d,%d\n", n, sw, sh, sx, sy);
+    sup_input(&marca, 0);
+    sup_popup(&marca, &mon, sx, sy, sw, sh);
+    marca_viva = 1;
+}
+
 static void ocultar(void)
 {
+    ocultar_marca();
     if (!popup_vivo) return;
     sup_ocultar(&popup);
     popup_vivo = 0;
@@ -1016,12 +1100,13 @@ static void seguir_mouse(int cx, int cy)
     /* Cerca del final del renglón, una palabra puede seguir en el de abajo (ベッ|ド): se le suma el
      * renglón siguiente del párrafo, salvo que este cierre la oración o el otro abra un diálogo. Lo
      * sumado queda después de offs[ncar], fuera de los caracteres del renglón. */
-    int sig;
+    int sig, sumado = -1;
     if (l->ncar - ci <= 16 && !cierra_oracion(l) && (sig = renglon_siguiente(li)) >= 0) {
         if (!lineas[sig].reconocida) ocr_reconocer(ocr, &captura, &lineas[sig]);
         if (!abre_oracion(&lineas[sig])) {
             size_t n = (size_t)k;
             texto_renglon(sig, texto_linea, sizeof texto_linea, &n);
+            sumado = sig;
         }
     }
     if (!es_japones(l->car[ci].cp)) {
@@ -1038,6 +1123,9 @@ static void seguir_mouse(int cx, int cy)
     desp = 0;
     memset(anki_estado, 0, sizeof anki_estado);
     anki_msg[0] = 0;
+    /* primero la marca: si se tocaran, el popup queda arriba */
+    if (ngrupos) marcar(li, ci, res[grupos[0].m[0]].largo, sumado);
+    else ocultar_marca();
     if (ngrupos || !ndics) mostrar(&l->car[ci]); /* sin diccionarios: el popup lo avisa */
     else ocultar();
 }
@@ -1696,6 +1784,7 @@ int main(int argc, char **argv)
         return 1;
     popup.pintar = pintar;
     popup.refrescar = refrescar;
+    marca.pintar = pintar_marca;
     tema_cargar();
     anki_on = aj.anki;
 
