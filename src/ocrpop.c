@@ -226,6 +226,7 @@ static void descargar_ocr(void)
     captura.w = captura.h = pantalla.w = pantalla.h = 0;
     pantalla_vigente = 0;
     capturar_liberar();                    /* y los buffers de captura que se guardan entre búsquedas */
+    if (!popup_vivo) sup_destruir(&popup); /* y el popup guardado (ver sup_ocultar) */
     captura_gen++;
     nlineas = 0; /* las líneas eran de una captura vieja */
     cache_valida = 0;
@@ -702,7 +703,7 @@ static void refrescar(Sup *s)
 static void ocultar(void)
 {
     if (!popup_vivo) return;
-    sup_destruir(&popup);
+    sup_ocultar(&popup);
     popup_vivo = 0;
     popup_dentro = 0;
     cierre_auto = 0;
@@ -718,11 +719,7 @@ static void mostrar(const Car *c)
     int quiere_blur = aj.blur && aj.opacidad < 100;
     blur_app = quiere_blur && !plat_blur_compositor();
     popup.blur = quiere_blur && !blur_app ? (int)POP_RADIO_BORDE : 0;
-    if (!popup_vivo) {
-        popup.pintar = pintar;
-        popup.refrescar = refrescar;
-        popup_vivo = 1;
-    }
+    popup_vivo = 1;
     sup_input(&popup, estado == FIJO);
     int alto;
     if (c) {
@@ -817,6 +814,7 @@ static void escanear(void)
         fprintf(stderr, "no pude leer el mouse ni el monitor\n");
         return;
     }
+    sup_preparar(&popup, &mon); /* si hay que crearlo, ahora y no después del OCR */
     if (asegurar_ocr()) return;
     static char mon_ant[32];
     static int ox_ant = -1, oy_ant;
@@ -1626,6 +1624,8 @@ int main(int argc, char **argv)
     if ((dic_fijo && !ndics) || !(dc = deconj_cargar(ruta_reglas)) || !(fuente = fuente_abrir(cfg.fuente)) ||
         plat_iniciar(&puntero))
         return 1;
+    popup.pintar = pintar;
+    popup.refrescar = refrescar;
     tema_cargar();
     anki_on = aj.anki;
 

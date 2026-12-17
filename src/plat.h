@@ -83,6 +83,11 @@ typedef struct {
 /* Popup: encima de todo, sin foco, en el monitor m. x, y: esquina, lógica y relativa al monitor.
  * La primera vez lo crea; después lo mueve y cambia de tamaño (y lo redibuja). */
 void sup_popup(Sup *s, const Monitor *m, int x, int y, int w, int h);
+/* Deja listo un popup para el monitor m sin mostrarlo (se llama al apretar, así crearlo no se
+ * suma a la búsqueda). */
+void sup_preparar(Sup *s, const Monitor *m);
+/* Saca el popup de la pantalla pero lo guarda para la próxima vez; sup_destruir lo suelta. */
+void sup_ocultar(Sup *s);
 /* Ventana normal de tamaño fijo w × h lógicos (la de configuración). */
 void sup_ventana(Sup *s, const char *titulo, int w, int h);
 void sup_destruir(Sup *s);

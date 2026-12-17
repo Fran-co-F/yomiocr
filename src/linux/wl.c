@@ -88,6 +88,9 @@ struct SupPlat {
     EGLSurface es;
     struct ext_background_effect_surface_v1 *be;
     int blur_w, blur_h, blur_puesto; /* lo último que se le pidió al compositor */
+    struct wl_output *salida; /* popup: dónde se creó */
+    int oculta;               /* popup sin mostrar: el próximo sup_popup hace el commit inicial */
+    int muerta;               /* recibió closed */
 };
 
 /* Ajusta el buffer EGL al tamaño lógico × escala, y le dice al compositor (viewporter) que ese buffer
@@ -164,6 +167,9 @@ static void refrescar(Sup *s)
 static void ls_configure(void *data, struct zwlr_layer_surface_v1 *ls, uint32_t serial, uint32_t w, uint32_t h)
 {
     Sup *s = data;
+    /* Uno que quedó en viaje de antes de ocultarlo (p. ej. un cambio de tamaño): dibujar ahora
+     * adjuntaría un buffer a la superficie desmapeada, y eso es un error de protocolo. */
+    if (s->p && s->p->oculta) return;
     zwlr_layer_surface_v1_ack_configure(ls, serial);
     s->w = (int)w;
     s->h = (int)h;
@@ -175,7 +181,9 @@ static void ls_configure(void *data, struct zwlr_layer_surface_v1 *ls, uint32_t 
 static void ls_closed(void *data, struct zwlr_layer_surface_v1 *ls)
 {
     (void)ls;
-    ((Sup *)data)->configurado = 0;
+    Sup *s = data;
+    s->configurado = 0;
+    s->p->muerta = 1; /* el compositor la descartó (p. ej. se fue el monitor): no sirve para reusar */
 }
 
 static const struct zwlr_layer_surface_v1_listener ls_listener = {ls_configure, ls_closed};
@@ -230,6 +238,7 @@ static void sup_crear(Sup *s, struct wl_output *salida, uint32_t anclas, int w, 
     s->p->vp = wp_viewporter_get_viewport(viewporter, s->p->wl);
     s->p->fs = wp_fractional_scale_manager_v1_get_fractional_scale(fs_mgr, s->p->wl);
     wp_fractional_scale_v1_add_listener(s->p->fs, &fs_listener, s);
+    s->p->salida = salida;
     s->p->ls = zwlr_layer_shell_v1_get_layer_surface(layer_shell, s->p->wl, salida, ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,
                                                   "yomipop");
     zwlr_layer_surface_v1_add_listener(s->p->ls, &ls_listener, s);
@@ -239,11 +248,46 @@ static void sup_crear(Sup *s, struct wl_output *salida, uint32_t anclas, int w, 
     sup_input(s, s->recibe);
 }
 
+/*
+ * El popup no se destruye al ocultarlo: se desmapea (commit sin buffer) y se vuelve a mapear igual que
+ * uno nuevo (commit inicial, configure, dibujo), pero con la superficie EGL y sus buffers ya hechos.
+ * Solo se rehace si cambia de monitor.
+ */
+static void popup_listo(Sup *s, const Monitor *m, int w, int h)
+{
+    struct wl_output *salida = wl_salida(m->nombre);
+    if (s->p && (!s->p->ls || s->p->muerta || s->p->salida != salida)) sup_destruir(s);
+    if (s->p) {
+        if (s->p->oculta) s->escala = m->escala;
+        return;
+    }
+    sup_crear(s, salida, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT, w, h, m->escala);
+    s->p->oculta = 1;
+    /* la superficie EGL ya, con un tamaño cualquiera: el configure la deja del tamaño justo */
+    s->w = w;
+    s->h = h;
+    tamano_buffer(s);
+}
+
+void sup_preparar(Sup *s, const Monitor *m) { popup_listo(s, m, 1, 1); }
+
+void sup_ocultar(Sup *s)
+{
+    if (!s->p || !s->p->ls) {
+        sup_destruir(s);
+        return;
+    }
+    if (s->p->oculta) return;
+    wl_surface_attach(s->p->wl, NULL, 0, 0);
+    wl_surface_commit(s->p->wl);
+    s->configurado = 0;
+    s->p->oculta = 1;
+}
+
 void sup_popup(Sup *s, const Monitor *m, int x, int y, int w, int h)
 {
-    if (!s->p)
-        sup_crear(s, wl_salida(m->nombre), ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT, w, h,
-                  m->escala);
+    popup_listo(s, m, w, h);
+    s->p->oculta = 0;
     zwlr_layer_surface_v1_set_margin(s->p->ls, y, 0, 0, x);
     if (!s->configurado || w != s->w || h != s->h) {
         zwlr_layer_surface_v1_set_size(s->p->ls, (uint32_t)w, (uint32_t)h);

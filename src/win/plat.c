@@ -357,6 +357,10 @@ void sup_ventana(Sup *s, const char *titulo, int w, int h)
     PostMessageW(s->p->hwnd, WM_PRIMER_DIBUJO, 0, 0);
 }
 
+/* En Windows crear la ventana es barato y no hay que esperar al compositor: ocultar es destruir. */
+void sup_preparar(Sup *s, const Monitor *m) { (void)s, (void)m; }
+void sup_ocultar(Sup *s) { sup_destruir(s); }
+
 void sup_destruir(Sup *s)
 {
     if (!s->p) return;
