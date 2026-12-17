@@ -69,6 +69,14 @@ bindni = , Shift_L, global, yomiocr:buscar
 
 Y que arranque con la sesión (`yomiocr` queda en la bandeja del sistema).
 
+Si tenés animaciones de capas (`layersIn`, `fadeLayersIn`), conviene sacárselas al popup: si no,
+entra con la animación (cientos de ms) y tarda más en verse que todo el OCR. El namespace de la
+capa es `yomipop` (en `hyprland.conf`, la regla `no_anim` equivalente):
+
+```lua
+hl.layer_rule({ match = { namespace = "^yomipop$" }, no_anim = true })
+```
+
 ## Usar
 
     yomiocr            # queda en la bandeja; -v muestra tiempos de captura, OCR y búsqueda
@@ -111,6 +119,23 @@ Y que arranque con la sesión (`yomiocr` queda en la bandeja del sistema).
   `ext-background-effect-v1` (no hacen falta reglas en Hyprland). Si el compositor no lo ofrece
   (y en Windows), lo hace yomiocr con la captura de la búsqueda: es una foto difuminada de lo que
   había atrás, así que no sigue lo que se mueva después.
+- **Pestaña OCR**: «Descargar los modelos sin uso tras» libera los modelos (unos 150 MB) cuando
+  no se usan; la primera búsqueda después los vuelve a cargar (unos 300 ms). En «nunca» se cargan
+  apenas arranca yomiocr, con una corrida de prueba, y ninguna búsqueda espera. «Hilos en la
+  CPU»: «auto» usa hasta 8 (más no acelera); con un juego abierto pueden convenir menos.
+- **Motor** (pestaña OCR): «meikiocr» (los modelos de meikipop) o «mida + VOCR6», el proveedor
+  nuevo de meikipop: detector rtr46/mida y reconocedor VOCR6 de
+  [vita-vn-ocr](https://github.com/bee-san/vita-vn-ocr). Se bajan con `make modelos-mida` (5 MB;
+  si meikipop ya los bajó, los usa). Medido en 10 imágenes de prueba con texto conocido: error por
+  carácter 0,4 % contra 4 % de meikiocr (en vertical, 1-2 % contra 18-26 %), y el doble de rápido
+  (detección 8 ms contra 15, cada renglón 2 ms contra 6, carga 36 ms contra 230). Los pesos de
+  VOCR6 son de **uso no comercial**: por eso no vienen con yomiocr ni son el motor por defecto.
+- **OCR en la GPU** (experimental): con `make gpu` se baja el plugin WebGPU de onnxruntime (de
+  Microsoft) y la opción «Detección en la GPU» corre la detección en la placa, por Vulkan (no hace
+  falta ROCm ni CUDA); el reconocimiento queda en la CPU, donde es más rápido. Con estos modelos
+  chicos gana poco (medido en una placa AMD de escritorio: mida, 7 ms contra 8; meikiocr, nada),
+  la primera búsqueda compila los shaders y compite con el juego por la GPU. Si el plugin no está
+  o no encuentra placa, sigue en la CPU.
 - **Copiar la oración al soltar la tecla**: al fijar el popup, la oración bajo el mouse va al
   portapapeles (con `wl-copy`). Si sigue en el renglón de abajo o empezó en el de arriba, se suman
   hasta un 。！？」 o hasta un renglón que empieza con 「『（【.
@@ -132,6 +157,7 @@ Hyprland), EGL + GLES2 con texto propio (HarfBuzz + FreeType en un atlas), y la 
 | `src/texto.c` | HarfBuzz, corte de líneas, atlas FreeType, shaders de texto y rectángulos (SDF) |
 | `src/linux/tray.c` | bandeja del sistema por `sd-bus` |
 | `src/ocr.c` | onnxruntime: preproceso, detección, reconocimiento horizontal y vertical (puerto de meikiocr) |
+| `src/ocr_mida.c` | el otro motor: detector mida + reconocedores VOCR6 (puerto del proveedor de meikipop) |
 | `src/linux/captura.c` | `wlr-screencopy` a memoria compartida; `grim` de respaldo |
 | `src/tema.c` | colores a partir de una paleta con roles (Material / noctalia) |
 | `src/diccionarios.c` | la lista de diccionarios (orden, activos) compartida por el popup y la configuración |
@@ -190,6 +216,10 @@ Windows 10; falta más uso con juegos de verdad: si algo no anda, abrí un issue
   `deconjugator.py`.
 - [**meikiocr**](https://github.com/rtr46/meikiocr) (rtr46, Apache-2.0): los modelos de OCR y el
   preproceso que `src/ocr.c` reproduce.
+- [**mida**](https://huggingface.co/rtr46/mida) (rtr46) y **VOCR6** de
+  [vita-vn-ocr](https://github.com/bee-san/vita-vn-ocr) (GPL-3.0, pesos de uso no comercial): el
+  motor «mida + VOCR6»; `src/ocr_mida.c` es un puerto del proveedor `mida_vocr6` de meikipop. Los
+  modelos no se incluyen: los baja `make modelos-mida`.
 - [**Jitendex**](https://jitendex.org) y el formato de diccionarios de [Yomitan](https://github.com/yomidevs/yomitan).
   En Linux el diccionario no se incluye: se genera con `make diccionario` desde el que descargues
   (respetá su licencia). La versión de Windows trae Jitendex convertido (CC BY-SA 4.0, basado en
