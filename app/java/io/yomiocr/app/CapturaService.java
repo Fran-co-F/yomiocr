@@ -143,6 +143,9 @@ public class CapturaService extends Service {
         actualizarMetricasPantalla();
         crearVirtualDisplay(dispW, dispH);
         instancia = this;
+        if (NativeBridge.startCore()) {
+            startService(new Intent(this, OverlayService.class));
+        }
         notificarCambioEstado();
         Log.i(TAG, "MediaProjection activa: " + dispW + "x" + dispH + " (density=" + dispDensity + ")");
         return START_NOT_STICKY;
@@ -318,6 +321,7 @@ public class CapturaService extends Service {
     }
 
     private void detenerTodo() {
+        stopService(new Intent(this, OverlayService.class));
         detenerProyeccion();
         if (NativeBridge.isCoreRunning()) NativeBridge.stopCore();
         OverlayManager om = OverlayManager.getInstance();

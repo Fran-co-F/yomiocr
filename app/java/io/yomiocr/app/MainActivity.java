@@ -79,11 +79,15 @@ public class MainActivity extends Activity {
         btnCaptura = new Button(this);
         btnCaptura.setOnClickListener(v -> {
             if (CapturaService.isRunning()) {
-                NativeBridge.stopCore();
                 Intent stop = new Intent(this, CapturaService.class);
                 stop.setAction(CapturaService.ACTION_STOP);
                 startService(stop);
             } else {
+                if (!Settings.canDrawOverlays(this)) {
+                    Toast.makeText(this, "Primero otorgá el permiso «Mostrar sobre otras apps»", Toast.LENGTH_SHORT).show();
+                    pedirPermisoOverlay();
+                    return;
+                }
                 pedirPermisoCaptura();
             }
         });
@@ -185,8 +189,7 @@ public class MainActivity extends Activity {
                 svc.putExtra(CapturaService.EXTRA_RESULT_CODE, resultCode);
                 svc.putExtra(CapturaService.EXTRA_RESULT_DATA, data);
                 startForegroundService(svc);
-                NativeBridge.startCore();
-                txtEstado.setText("Núcleo y captura activos. Tocá «Probar popup EGL» o cambiá a una app con texto japonés.");
+                txtEstado.setText("yomiocr activo. Arrastrá la burbuja «読» sobre texto japonés y tocala (o mantené apretado para escanear en vivo).");
             } else {
                 txtEstado.setText("Permiso de captura cancelado.");
             }
