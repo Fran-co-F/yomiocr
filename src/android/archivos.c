@@ -23,7 +23,6 @@
 
 static char dir_files[PATH_MAX] = ".";
 static char dir_cache[PATH_MAX] = "/data/local/tmp";
-static int instancia_fd = -1;
 
 void android_rutas_iniciar(const char *files_dir, const char *cache_dir)
 {
@@ -37,30 +36,14 @@ const char *plat_dir_config(void) { return dir_files; }
 const char *plat_dir_datos(void) { return dir_files; }
 const char *plat_dir_temp(void) { return dir_cache; }
 
+/* En Android el proceso ya es único por app y plat.c serializa el hilo de yomi_main con mu_hilo. */
 int plat_una_instancia(const char *nombre)
 {
-    char r[PATH_MAX];
-    snprintf(r, sizeof r, "%s/%s.lock", dir_cache, nombre);
-    int fd = open(r, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
-    if (fd < 0) return 0; /* en Android el proceso ya es único por app */
-    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-        close(fd);
-        return -1;
-    }
-    if (!strcmp(nombre, "yomiocr")) {
-        if (instancia_fd >= 0) close(instancia_fd);
-        instancia_fd = fd;
-    } else {
-        close(fd);
-    }
+    (void)nombre;
     return 0;
 }
 
-void plat_soltar_instancia(void)
-{
-    if (instancia_fd >= 0) close(instancia_fd);
-    instancia_fd = -1;
-}
+void plat_soltar_instancia(void) {}
 
 const void *plat_mapear(const char *ruta, size_t *tam)
 {

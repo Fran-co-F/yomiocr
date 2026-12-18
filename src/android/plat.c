@@ -664,6 +664,7 @@ void plat_explicar_error(void) {}
 static pthread_mutex_t mu_hilo = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t hilo_nucleo;
 static int nucleo_corriendo;
+static int hilo_creado;
 
 static void *correr_nucleo(void *arg)
 {
@@ -687,12 +688,28 @@ int android_nucleo_iniciar(void)
         pthread_mutex_unlock(&mu_hilo);
         return 0;
     }
+    if (hilo_creado) {
+        pthread_t viejo = hilo_nucleo;
+        hilo_creado = 0;
+        pthread_mutex_unlock(&mu_hilo);
+        pthread_join(viejo, NULL);
+        pthread_mutex_lock(&mu_hilo);
+        if (nucleo_corriendo) {
+            pthread_mutex_unlock(&mu_hilo);
+            return 0;
+        }
+    }
+    pthread_mutex_lock(&mu_estado);
+    pidio_salir = 0;
+    ev_ini = ev_fin = 0;
+    pthread_mutex_unlock(&mu_estado);
     nucleo_corriendo = 1;
     if (pthread_create(&hilo_nucleo, NULL, correr_nucleo, NULL) != 0) {
         nucleo_corriendo = 0;
         pthread_mutex_unlock(&mu_hilo);
         return -1;
     }
+    hilo_creado = 1;
     pthread_mutex_unlock(&mu_hilo);
     return 0;
 }
@@ -701,11 +718,10 @@ void android_nucleo_detener(void)
 {
     pthread_mutex_lock(&mu_hilo);
     int estaba = nucleo_corriendo;
-    pthread_t th = hilo_nucleo;
     pthread_mutex_unlock(&mu_hilo);
     if (!estaba) return;
+    /* Señal no bloqueante: no hacer pthread_join en el hilo UI para no trabar hideOverlay. */
     android_evento_salir();
-    pthread_join(th, NULL);
 }
 
 int android_nucleo_activo(void)

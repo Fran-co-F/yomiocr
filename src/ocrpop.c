@@ -1895,6 +1895,8 @@ int main(int argc, char **argv)
         }
     }
     ocultar();
+    sup_destruir(&popup);
+    sup_destruir(&marca);
     tray_cerrar();
     ocr_cerrar(ocr);
     ocr = NULL;

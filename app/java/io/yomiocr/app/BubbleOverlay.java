@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.yomiocr.app;
 
-import android.app.Service;
 import android.content.Context;
-import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
 import android.os.Build;
 import android.os.Handler;
-import android.os.IBinder;
 import android.os.Looper;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
@@ -23,97 +20,90 @@ import android.view.ViewConfiguration;
 import android.view.WindowManager;
 
 /**
- * Burbuja flotante arrastrable que hace de disparador y cursor (plat_cursor / plat_shift):
- * - Arrastrar: posiciona la mira sobre el texto japonés.
- * - Toque corto: captura la pantalla y busca la palabra bajo el centro de la burbuja.
- * - Mantener apretado y deslizar: escaneo en vivo (como mantener Shift en escritorio); al soltar,
- *   el popup queda fijo para desplazar definiciones o enviar a Anki.
+ * Burbuja flotante arrastrable administrada dentro del propio servicio en primer plano
+ * (CapturaService) para evitar que HyperOS/Android cierre un servicio en segundo plano aparte.
  */
-public class OverlayService extends Service {
+public final class BubbleOverlay {
     private static final String TAG = "yomiocr";
     private static final int TAM_DP = 46;
     private static final long LONG_PRESS_MS = 280;
 
-    private static volatile OverlayService instancia;
+    private final Context ctx;
+    private final WindowManager wm;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final int tamPx;
+    private final int touchSlop;
+    private final float density;
 
-    private WindowManager wm;
     private WindowManager.LayoutParams lp;
     private BurbujaView burbuja;
-    private final Handler ui = new Handler(Looper.getMainLooper());
-    private int tamPx;
-    private int touchSlop;
-    private float density;
 
-    /* Estado de gestos */
     private float downRawX, downRawY;
     private int startWinX, startWinY;
     private boolean movido;
     private boolean escaneoVivo;
     private Runnable longPressTask;
 
-    public static boolean isRunning() {
-        return instancia != null;
+    public BubbleOverlay(Context ctx) {
+        this.ctx = ctx;
+        this.wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
+        DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+        this.density = dm.density > 0 ? dm.density : 2.0f;
+        this.tamPx = Math.round(TAM_DP * density);
+        this.touchSlop = ViewConfiguration.get(ctx).getScaledTouchSlop();
     }
 
-    @Override
-    public IBinder onBind(Intent intent) {
-        return null;
+    public void show() {
+        ui.post(() -> {
+            if (!Settings.canDrawOverlays(ctx) || wm == null || burbuja != null) return;
+            burbuja = new BurbujaView(ctx);
+            DisplayMetrics dm = new DisplayMetrics();
+            if (wm.getDefaultDisplay() != null) wm.getDefaultDisplay().getRealMetrics(dm);
+            else dm = ctx.getResources().getDisplayMetrics();
+
+            lp = new WindowManager.LayoutParams(
+                    tamPx, tamPx,
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT
+            );
+            lp.gravity = Gravity.TOP | Gravity.START;
+            if (Build.VERSION.SDK_INT >= 30) {
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            } else if (Build.VERSION.SDK_INT >= 28) {
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            }
+            lp.x = Math.max(0, dm.widthPixels - tamPx - Math.round(16 * density));
+            lp.y = Math.max(0, dm.heightPixels / 3);
+
+            burbuja.setOnTouchListener(this::manejarToque);
+            try {
+                wm.addView(burbuja, lp);
+                OverlayManager om = OverlayManager.getInstance();
+                if (om != null) om.setBubbleHooks(this::ocultarParaCaptura, this::mostrarTrasCaptura);
+                Log.i(TAG, "Burbuja flotante mostrada (en servicio en primer plano)");
+            } catch (Exception e) {
+                Log.e(TAG, "Error al mostrar burbuja: " + e.getMessage());
+                burbuja = null;
+            }
+        });
     }
 
-    @Override
-    public void onCreate() {
-        super.onCreate();
-        NativeBridge.attachContext(this);
-        wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
-        DisplayMetrics dm = getResources().getDisplayMetrics();
-        density = dm.density > 0 ? dm.density : 2.0f;
-        tamPx = Math.round(TAM_DP * density);
-        touchSlop = ViewConfiguration.get(this).getScaledTouchSlop();
-    }
-
-    @Override
-    public int onStartCommand(Intent intent, int flags, int startId) {
-        if (!Settings.canDrawOverlays(this)) {
-            Log.w(TAG, "OverlayService: falta permiso SYSTEM_ALERT_WINDOW");
-            stopSelf();
-            return START_NOT_STICKY;
-        }
-        mostrarBurbuja();
-        OverlayManager om = OverlayManager.getInstance();
-        if (om != null) {
-            om.setBubbleHooks(this::ocultarParaCaptura, this::mostrarTrasCaptura);
-        }
-        instancia = this;
-        return START_NOT_STICKY;
-    }
-
-    private void mostrarBurbuja() {
-        if (burbuja != null || wm == null) return;
-        burbuja = new BurbujaView(this);
-        DisplayMetrics dm = new DisplayMetrics();
-        if (wm.getDefaultDisplay() != null) wm.getDefaultDisplay().getRealMetrics(dm);
-        else dm = getResources().getDisplayMetrics();
-
-        lp = new WindowManager.LayoutParams(
-                tamPx, tamPx,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-                PixelFormat.TRANSLUCENT
-        );
-        lp.gravity = Gravity.TOP | Gravity.START;
-        if (Build.VERSION.SDK_INT >= 30) {
-            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-        } else if (Build.VERSION.SDK_INT >= 28) {
-            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        }
-        lp.x = Math.max(0, dm.widthPixels - tamPx - Math.round(16 * density));
-        lp.y = Math.max(0, dm.heightPixels / 3);
-
-        burbuja.setOnTouchListener(this::manejarToque);
-        wm.addView(burbuja, lp);
-        Log.i(TAG, "Burbuja flotante mostrada");
+    public void hide() {
+        ui.post(() -> {
+            cancelarLongPress();
+            OverlayManager om = OverlayManager.getInstance();
+            if (om != null) om.setBubbleHooks(null, null);
+            if (burbuja != null && wm != null) {
+                try {
+                    wm.removeViewImmediate(burbuja);
+                } catch (Exception ignored) {
+                }
+                burbuja = null;
+            }
+        });
     }
 
     private void ocultarParaCaptura() {
@@ -143,7 +133,7 @@ public class OverlayService extends Service {
                 escaneoVivo = false;
                 cancelarLongPress();
                 longPressTask = () -> {
-                    if (!movido) {
+                    if (!movido && burbuja != null) {
                         escaneoVivo = true;
                         burbuja.setActivo(true);
                         burbuja.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
@@ -184,13 +174,16 @@ public class OverlayService extends Service {
                 cancelarLongPress();
                 if (escaneoVivo) {
                     escaneoVivo = false;
-                    burbuja.setActivo(false);
+                    if (burbuja != null) burbuja.setActivo(false);
                     NativeBridge.triggerScanEnd();
                 } else if (!movido) {
-                    /* Toque corto en la burbuja: buscar bajo su centro */
-                    burbuja.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                    burbuja.setActivo(true);
-                    ui.postDelayed(() -> { if (burbuja != null && !escaneoVivo) burbuja.setActivo(false); }, 220);
+                    if (burbuja != null) {
+                        burbuja.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                        burbuja.setActivo(true);
+                        ui.postDelayed(() -> {
+                            if (burbuja != null && !escaneoVivo) burbuja.setActivo(false);
+                        }, 220);
+                    }
                     int cx = centroXDp(), cy = centroYDp();
                     Log.i(TAG, "Toque en burbuja -> buscar en (" + cx + ", " + cy + ") dp, core=" + NativeBridge.isCoreRunning());
                     if (!NativeBridge.isCoreRunning()) {
@@ -206,7 +199,7 @@ public class OverlayService extends Service {
                 cancelarLongPress();
                 if (escaneoVivo) {
                     escaneoVivo = false;
-                    burbuja.setActivo(false);
+                    if (burbuja != null) burbuja.setActivo(false);
                     NativeBridge.triggerScanEnd();
                 }
                 return true;
@@ -223,23 +216,6 @@ public class OverlayService extends Service {
         }
     }
 
-    @Override
-    public void onDestroy() {
-        cancelarLongPress();
-        OverlayManager om = OverlayManager.getInstance();
-        if (om != null) om.setBubbleHooks(null, null);
-        if (burbuja != null && wm != null) {
-            try {
-                wm.removeViewImmediate(burbuja);
-            } catch (Exception ignored) {
-            }
-            burbuja = null;
-        }
-        if (instancia == this) instancia = null;
-        super.onDestroy();
-    }
-
-    /** Mira circular semitransparente con el kanji 読 y retícula central al escanear. */
     private final class BurbujaView extends View {
         private final Paint pFondo = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint pBorde = new Paint(Paint.ANTI_ALIAS_FLAG);

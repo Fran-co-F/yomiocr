@@ -21,19 +21,19 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
+import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Display;
 import android.view.WindowManager;
+import android.widget.Toast;
 
 import java.nio.ByteBuffer;
 
 /**
- * Servicio en primer plano que mantiene un VirtualDisplay de MediaProjection e ImageReader
- * (RGBA_8888) para capturar cuadros bajo demanda sin capturar en bucle.
- *
- * Usa una notificación común de prioridad baja (sin barra de progreso ni live updates) para
- * evitar conflictos en HyperOS.
+ * Servicio en primer plano único que administra MediaProjection (ImageReader bajo demanda), el
+ * núcleo nativo y la burbuja flotante (BubbleOverlay), evitando servicios en segundo plano
+ * separados que HyperOS suele cerrar.
  */
 public class CapturaService extends Service {
     private static final String TAG = "yomiocr";
@@ -48,11 +48,14 @@ public class CapturaService extends Service {
     private static volatile CapturaService instancia;
     private static volatile Runnable onStateChanged;
 
+    private final Handler ui = new Handler(Looper.getMainLooper());
     private MediaProjection projection;
+    private MediaProjection.Callback projCallback;
     private VirtualDisplay virtualDisplay;
     private ImageReader imageReader;
     private HandlerThread bgThread;
     private Handler bgHandler;
+    private BubbleOverlay bubble;
 
     private final Object frameLock = new Object();
     private byte[] ultimoRgba;
@@ -81,16 +84,19 @@ public class CapturaService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        NativeBridge.attachContext(this);
+        NativeBridge.initPaths(getFilesDir().getAbsolutePath(), getCacheDir().getAbsolutePath());
         bgThread = new HandlerThread("yomiocr-captura");
         bgThread.start();
         bgHandler = new Handler(bgThread.getLooper());
+        bubble = new BubbleOverlay(this);
         crearCanalNotificacion();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null || ACTION_STOP.equals(intent.getAction())) {
-            detenerTodo();
+            detenerTodo(false);
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -116,36 +122,47 @@ public class CapturaService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
-        projection = mpm.getMediaProjection(resultCode, resultData);
-        if (projection == null) {
+        final MediaProjection mp = mpm.getMediaProjection(resultCode, resultData);
+        if (mp == null) {
             Log.e(TAG, "MediaProjectionManager devolvió null");
             stopSelf();
             return START_NOT_STICKY;
         }
+        projection = mp;
 
-        projection.registerCallback(new MediaProjection.Callback() {
+        projCallback = new MediaProjection.Callback() {
             @Override
             public void onStop() {
-                Log.i(TAG, "MediaProjection detenida por el sistema");
-                detenerTodo();
+                if (projection != mp) return; /* callback tardío de una proyección anterior */
+                Log.w(TAG, "MediaProjection detenida por el sistema");
+                detenerTodo(true);
                 stopSelf();
             }
 
             @Override
             public void onCapturedContentResize(int width, int height) {
+                if (projection != mp) return;
                 if (width > 0 && height > 0 && (width != dispW || height != dispH)) {
                     Log.i(TAG, "Cambio de tamaño capturado: " + width + "x" + height);
                     recrearReader(width, height);
                 }
             }
-        }, bgHandler);
+        };
+        mp.registerCallback(projCallback, bgHandler);
 
         actualizarMetricasPantalla();
         crearVirtualDisplay(dispW, dispH);
         instancia = this;
-        if (NativeBridge.startCore()) {
-            startService(new Intent(this, OverlayService.class));
-        }
+
+        /* Iniciar núcleo nativo en hilo aparte (sin bloquear el hilo UI si uno anterior está cerrando). */
+        new Thread(() -> {
+            if (NativeBridge.startCore()) {
+                bubble.show();
+            } else {
+                ui.post(() -> Toast.makeText(this, "Error al iniciar núcleo de yomiocr", Toast.LENGTH_LONG).show());
+            }
+        }).start();
+
         notificarCambioEstado();
         Log.i(TAG, "MediaProjection activa: " + dispW + "x" + dispH + " (density=" + dispDensity + ")");
         return START_NOT_STICKY;
@@ -232,12 +249,7 @@ public class CapturaService extends Service {
         }
     }
 
-    /**
-     * Captura un cuadro bajo demanda en RGBA_8888. Devuelve el buffer RGBA y llena meta = [w, h, stride].
-     * Si la pantalla no cambió desde el último cuadro, devuelve el último cuadro guardado.
-     */
     public byte[] capturarCuadro(int[] meta) {
-        /* Detectar rotación de pantalla si cambió desde la última captura */
         int oldW = dispW, oldH = dispH;
         actualizarMetricasPantalla();
         if (dispW != oldW || dispH != oldH) {
@@ -317,21 +329,35 @@ public class CapturaService extends Service {
                 imageReader = null;
             }
             if (projection != null) {
-                projection.stop();
+                if (projCallback != null) {
+                    try {
+                        projection.unregisterCallback(projCallback);
+                    } catch (Exception ignored) {
+                    }
+                    projCallback = null;
+                }
+                MediaProjection old = projection;
                 projection = null;
+                try {
+                    old.stop();
+                } catch (Exception ignored) {
+                }
             }
             ultimoRgba = null;
         }
     }
 
-    private void detenerTodo() {
-        stopService(new Intent(this, OverlayService.class));
+    private void detenerTodo(boolean porSistema) {
+        if (bubble != null) bubble.hide();
         detenerProyeccion();
         if (NativeBridge.isCoreRunning()) NativeBridge.stopCore();
         OverlayManager om = OverlayManager.getInstance();
         if (om != null) om.hideAll();
         if (instancia == this) instancia = null;
         notificarCambioEstado();
+        if (porSistema) {
+            ui.post(() -> Toast.makeText(this, "yomiocr: captura detenida por el sistema", Toast.LENGTH_SHORT).show());
+        }
     }
 
     private static void notificarCambioEstado() {
@@ -341,7 +367,7 @@ public class CapturaService extends Service {
 
     @Override
     public void onDestroy() {
-        detenerTodo();
+        detenerTodo(false);
         if (bgThread != null) {
             bgThread.quitSafely();
             bgThread = null;

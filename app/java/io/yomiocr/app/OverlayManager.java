@@ -146,7 +146,10 @@ public final class OverlayManager {
         ui.post(() -> {
             try {
                 Ventana v = ventanas[id];
-                if (v != null) v.ocultarEnUi();
+                if (v != null) {
+                    v.ocultarEnUi();
+                    ventanas[id] = null;
+                }
             } finally {
                 done.countDown();
             }
