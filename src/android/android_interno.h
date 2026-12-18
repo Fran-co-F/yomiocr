@@ -21,6 +21,8 @@ void android_evento_salir(void);
 int android_probar_imagen(const uint8_t *rgba, int w, int h, int px, int py,
                           uint8_t *out_rgba, int out_w, int out_h,
                           char *resumen, size_t cap);
+/* Prueba paso 2: captura la pantalla real por MediaProjection y corre OCR + diccionario. */
+int android_probar_captura(int px, int py, char *resumen, size_t cap);
 
 /* captura.c */
 typedef int (*AndroidCapturarFn)(uint8_t **rgba_out, int *w_out, int *h_out, int *stride_out);

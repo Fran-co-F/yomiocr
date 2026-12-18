@@ -18,4 +18,13 @@ public final class NativeBridge {
     public static native void updateDisplay(int widthPx, int heightPx, float density, int rotation);
 
     public static native String runImageTest(Bitmap inBitmap, int tapX, int tapY, Bitmap outBitmap);
+
+    public static native String testCaptureOcr(int tapX, int tapY);
+
+    /** Llamado desde C (captura.c) para obtener un cuadro RGBA_8888 de MediaProjection. */
+    public static byte[] captureScreen(int[] meta) {
+        CapturaService svc = CapturaService.getInstance();
+        if (svc == null) return null;
+        return svc.capturarCuadro(meta);
+    }
 }

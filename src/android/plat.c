@@ -661,3 +661,39 @@ int android_probar_imagen(const uint8_t *rgba, int w, int h, int px, int py,
     free(im.rgb);
     return 0;
 }
+
+int android_probar_captura(int px, int py, char *resumen, size_t cap)
+{
+    double t0 = plat_ms();
+    Monitor m;
+    if (plat_monitor_en(0, 0, &m)) {
+        snprintf(resumen, cap, "sin métricas de pantalla");
+        return -1;
+    }
+    Imagen im = {0};
+    if (capturar(&m, 0, 0, 0, 0, &im) || !im.rgb) {
+        snprintf(resumen, cap, "no se pudo capturar la pantalla (¿MediaProjection activa?)");
+        return -1;
+    }
+    double t_cap = plat_ms() - t0;
+
+    uint8_t *rgba = malloc((size_t)im.w * (size_t)im.h * 4);
+    if (!rgba) {
+        imagen_liberar(&im);
+        snprintf(resumen, cap, "sin memoria para conversión RGBA");
+        return -1;
+    }
+    for (size_t i = 0; i < (size_t)im.w * (size_t)im.h; i++) {
+        rgba[i * 4] = im.rgb[i * 3];
+        rgba[i * 4 + 1] = im.rgb[i * 3 + 1];
+        rgba[i * 4 + 2] = im.rgb[i * 3 + 2];
+        rgba[i * 4 + 3] = 255;
+    }
+    char det[1800];
+    int r = android_probar_imagen(rgba, im.w, im.h, px, py, NULL, 0, 0, det, sizeof det);
+    snprintf(resumen, cap, "Captura %dx%d en %.0f ms\n%s", im.w, im.h, t_cap, det);
+    LOGI("%s", resumen);
+    free(rgba);
+    imagen_liberar(&im);
+    return r;
+}

@@ -12,6 +12,62 @@
 #include <string.h>
 
 static JavaVM *g_jvm;
+static jclass g_bridge_cls;
+static jmethodID g_mid_capture;
+
+static int jni_capturar_cuadro(uint8_t **rgba_out, int *w_out, int *h_out, int *stride_out)
+{
+    if (!g_bridge_cls || !g_mid_capture) return -1;
+    int detach = 0;
+    JNIEnv *env = android_jni_env(&detach);
+    if (!env) return -1;
+
+    jintArray meta = (*env)->NewIntArray(env, 3);
+    if (!meta) {
+        android_jni_soltar(detach);
+        return -1;
+    }
+    jbyteArray arr = (jbyteArray)(*env)->CallStaticObjectMethod(env, g_bridge_cls, g_mid_capture, meta);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        (*env)->DeleteLocalRef(env, meta);
+        android_jni_soltar(detach);
+        return -1;
+    }
+    if (!arr) {
+        (*env)->DeleteLocalRef(env, meta);
+        android_jni_soltar(detach);
+        return -1;
+    }
+
+    jint m[3] = {0, 0, 0};
+    (*env)->GetIntArrayRegion(env, meta, 0, 3, m);
+    (*env)->DeleteLocalRef(env, meta);
+
+    jsize len = (*env)->GetArrayLength(env, arr);
+    int w = m[0], h = m[1], stride = m[2];
+    if (w <= 0 || h <= 0 || stride < w * 4 || len < (jsize)((h - 1) * stride + w * 4)) {
+        (*env)->DeleteLocalRef(env, arr);
+        android_jni_soltar(detach);
+        return -1;
+    }
+
+    uint8_t *buf = malloc((size_t)len);
+    if (!buf) {
+        (*env)->DeleteLocalRef(env, arr);
+        android_jni_soltar(detach);
+        return -1;
+    }
+    (*env)->GetByteArrayRegion(env, arr, 0, len, (jbyte *)buf);
+    (*env)->DeleteLocalRef(env, arr);
+    android_jni_soltar(detach);
+
+    *rgba_out = buf;
+    *w_out = w;
+    *h_out = h;
+    *stride_out = stride;
+    return 0;
+}
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
 {
@@ -53,12 +109,26 @@ JNIEXPORT jstring JNICALL Java_io_yomiocr_app_NativeBridge_getVersion(JNIEnv *en
 JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_initPaths(JNIEnv *env, jclass cls,
                                                                   jstring filesDir, jstring cacheDir)
 {
-    (void)cls;
+    if (!g_bridge_cls) {
+        g_bridge_cls = (*env)->NewGlobalRef(env, cls);
+        g_mid_capture = (*env)->GetStaticMethodID(env, g_bridge_cls, "captureScreen", "([I)[B");
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        android_captura_registrar(jni_capturar_cuadro);
+    }
     const char *f = filesDir ? (*env)->GetStringUTFChars(env, filesDir, NULL) : NULL;
     const char *c = cacheDir ? (*env)->GetStringUTFChars(env, cacheDir, NULL) : NULL;
     android_rutas_iniciar(f, c);
     if (f) (*env)->ReleaseStringUTFChars(env, filesDir, f);
     if (c) (*env)->ReleaseStringUTFChars(env, cacheDir, c);
+}
+
+JNIEXPORT jstring JNICALL Java_io_yomiocr_app_NativeBridge_testCaptureOcr(JNIEnv *env, jclass cls,
+                                                                          jint tapX, jint tapY)
+{
+    (void)cls;
+    char resumen[2048];
+    android_probar_captura(tapX, tapY, resumen, sizeof resumen);
+    return (*env)->NewStringUTF(env, resumen);
 }
 
 JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_updateDisplay(JNIEnv *env, jclass cls,
