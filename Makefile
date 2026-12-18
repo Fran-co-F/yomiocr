@@ -152,10 +152,17 @@ AND_SRC  = $(OBJS:%=src/%.c) src/android/plat_cli.c src/linux/archivos.c
 AND_APP_SRC = $(OBJS:%=src/%.c) src/android/archivos.c src/android/captura.c src/android/plat.c src/android/jni.c
 AND_JAVA = $(wildcard app/java/io/yomiocr/app/*.java)
 AND_RES  = $(wildcard app/res/values/*.xml)
+INCLUIR_DIC ?= 0
+AND_DIC_TAG = build/android/apk/.dic-$(INCLUIR_DIC)
 
 android: build/android/yomiocr
 android-lib: build/android/apk/lib/arm64-v8a/libyomiocr.so
 android-apk: build/android/yomiocr.apk
+
+$(AND_DIC_TAG):
+	mkdir -p build/android/apk
+	rm -f build/android/apk/.dic-*
+	touch $@
 
 build/android/yomiocr: $(AND_SRC) src/*.h src/android/plat_cli.c
 	mkdir -p build/android
@@ -176,7 +183,7 @@ $(AND_KEY):
 	keytool -genkeypair -v -keystore $@ -storepass android -keypass android -alias androiddebugkey \
 	  -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=yomiocr,O=yomiocr,C=AR"
 
-build/android/yomiocr.apk: build/android/apk/lib/arm64-v8a/libyomiocr.so app/AndroidManifest.xml $(AND_JAVA) $(AND_RES) data/deconjugator.json yomiocr.svg tools/prueba-img.py $(AND_KEY)
+build/android/yomiocr.apk: build/android/apk/lib/arm64-v8a/libyomiocr.so app/AndroidManifest.xml $(AND_JAVA) $(AND_RES) data/deconjugator.json yomiocr.svg tools/prueba-img.py $(AND_KEY) $(AND_DIC_TAG)
 	rm -rf build/android/apk/res build/android/apk/gen build/android/apk/obj build/android/apk/dex build/android/apk/assets build/android/apk/flat
 	mkdir -p build/android/apk/res/mipmap-mdpi build/android/apk/res/mipmap-hdpi build/android/apk/res/mipmap-xhdpi \
 	         build/android/apk/res/mipmap-xxhdpi build/android/apk/res/mipmap-xxxhdpi \
@@ -189,7 +196,7 @@ build/android/yomiocr.apk: build/android/apk/lib/arm64-v8a/libyomiocr.so app/And
 	rsvg-convert -w 192 -h 192 -o build/android/apk/res/mipmap-xxxhdpi/ic_launcher.png yomiocr.svg
 	cp data/deconjugator.json build/android/apk/assets/
 	python3 tools/prueba-img.py build/android/apk/assets/prueba.png
-	if [ -f data/jitendex.ydx ] && [ "$${INCLUIR_DIC:-0}" = "1" ]; then cp data/jitendex.ydx build/android/apk/assets/; fi
+	if [ -f data/jitendex.ydx ] && [ "$(INCLUIR_DIC)" = "1" ]; then cp data/jitendex.ydx build/android/apk/assets/; fi
 	for m in $(wildcard $(addprefix $(DATOS)/modelos/,$(MODELOS_MEIKI)) \
 	  $(addprefix $(HOME)/.cache/huggingface/hub/models--rtr46--*/snapshots/*/,$(MODELOS_MEIKI))); do \
 	  cp -u $$m build/android/apk/assets/modelos/; done
