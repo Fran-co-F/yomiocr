@@ -153,14 +153,18 @@ void android_jni_restaurar_captura(void)
     android_jni_soltar(detach);
 }
 
-void android_jni_aviso_vacio(void)
+void android_jni_aviso(const char *msg)
 {
-    if (!g_bridge_cls || !g_mid_lookup_empty) return;
+    if (!g_bridge_cls || !g_mid_lookup_empty || !msg) return;
     int detach = 0;
     JNIEnv *env = android_jni_env(&detach);
     if (!env) return;
-    (*env)->CallStaticVoidMethod(env, g_bridge_cls, g_mid_lookup_empty);
-    limpiar_excepcion(env);
+    jstring js = (*env)->NewStringUTF(env, msg);
+    if (js) {
+        (*env)->CallStaticVoidMethod(env, g_bridge_cls, g_mid_lookup_empty, js);
+        limpiar_excepcion(env);
+        (*env)->DeleteLocalRef(env, js);
+    }
     android_jni_soltar(detach);
 }
 
@@ -245,7 +249,7 @@ JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_initPaths(JNIEnv *env, j
         g_mid_overlay_hide = (*env)->GetStaticMethodID(env, g_bridge_cls, "hideOverlay", "(I)V");
         g_mid_sync_capture = (*env)->GetStaticMethodID(env, g_bridge_cls, "syncBeforeCapture", "()V");
         g_mid_restore_capture = (*env)->GetStaticMethodID(env, g_bridge_cls, "restoreAfterCapture", "()V");
-        g_mid_lookup_empty = (*env)->GetStaticMethodID(env, g_bridge_cls, "onLookupEmpty", "()V");
+        g_mid_lookup_empty = (*env)->GetStaticMethodID(env, g_bridge_cls, "showToast", "(Ljava/lang/String;)V");
         g_mid_copy_clip = (*env)->GetStaticMethodID(env, g_bridge_cls, "copyToClipboard", "(Ljava/lang/String;)Z");
         g_mid_open_url = (*env)->GetStaticMethodID(env, g_bridge_cls, "openUrl", "(Ljava/lang/String;)V");
         limpiar_excepcion(env);

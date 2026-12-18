@@ -11,6 +11,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
@@ -263,7 +264,13 @@ public class MainActivity extends Activity {
         }
         MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
         if (mpm != null) {
-            startActivityForResult(mpm.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION);
+            if (Build.VERSION.SDK_INT >= 34) {
+                startActivityForResult(
+                        mpm.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay()),
+                        REQ_MEDIA_PROJECTION);
+            } else {
+                startActivityForResult(mpm.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION);
+            }
         }
     }
 

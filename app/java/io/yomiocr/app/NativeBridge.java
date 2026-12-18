@@ -102,10 +102,10 @@ public final class NativeBridge {
         if (om != null) om.restoreAfterCapture();
     }
 
-    public static void onLookupEmpty() {
+    public static void showToast(String msg) {
         Context c = appCtx;
-        if (c != null) {
-            UI.post(() -> Toast.makeText(c, "No se encontró texto japonés ahí", Toast.LENGTH_SHORT).show());
+        if (c != null && msg != null) {
+            UI.post(() -> Toast.makeText(c, msg, Toast.LENGTH_SHORT).show());
         }
     }
 

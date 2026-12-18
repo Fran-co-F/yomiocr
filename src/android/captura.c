@@ -42,15 +42,20 @@ static int rgba_a_rgb_zona(const uint8_t *rgba, int stride, int x, int y, int w,
 
 static int pedir_cuadro(void)
 {
-    if (!fn_capturar) return -1;
+    if (!fn_capturar) {
+        android_captura_marcar_error(1);
+        return -1;
+    }
     uint8_t *rgba = NULL;
     int w = 0, h = 0, stride = 0;
     int r = fn_capturar(&rgba, &w, &h, &stride);
     android_jni_restaurar_captura();
     if (r || !rgba || w <= 0 || h <= 0 || stride < w * 4) {
         free(rgba);
+        android_captura_marcar_error(1);
         return -1;
     }
+    android_captura_marcar_error(0);
     free(cruda_rgba);
     cruda_rgba = rgba;
     cruda_w = w;

@@ -137,7 +137,10 @@ static int cursor_x = 180, cursor_y = 300;
 static int shift_activo;
 static int auto_soltar;
 static int tap_vio_popup;
+static int captura_fallo;
 static int dismiss_pendiente;
+
+void android_captura_marcar_error(int err) { captura_fallo = err; }
 
 /* Estado de pantalla (actualizado desde Java vía JNI). */
 static struct {
@@ -213,12 +216,11 @@ static EGLContext ectx = EGL_NO_CONTEXT;
 static EGLSurface epbuf = EGL_NO_SURFACE;
 static int egl_listo;
 
-static int egl_asegurar(void)
+/* Debe llamarse con mu_egl tomado. Deja el contexto EGL sin enlazar a ningún hilo para que tanto
+ * el hilo del núcleo como el hilo de prueba de MainActivity puedan tomarlo sin EGL_BAD_ACCESS. */
+static int egl_asegurar_bloqueado(void)
 {
-    if (egl_listo) {
-        if (eglGetCurrentContext() != ectx) eglMakeCurrent(edpy, epbuf, epbuf, ectx);
-        return 0;
-    }
+    if (egl_listo) return 0;
     edpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (edpy == EGL_NO_DISPLAY) {
         LOGE("EGL: eglGetDisplay falló");
@@ -255,13 +257,23 @@ static int egl_asegurar(void)
         LOGE("EGL: pbuffer 1x1 falló (0x%x)", eglGetError());
         return -1;
     }
-    if (!eglMakeCurrent(edpy, epbuf, epbuf, ectx)) {
-        LOGE("EGL: eglMakeCurrent falló (0x%x)", eglGetError());
-        return -1;
-    }
     egl_listo = 1;
     LOGI("EGL %d.%d inicializado", maj, min);
     return 0;
+}
+
+static int egl_asegurar(void)
+{
+    pthread_mutex_lock(&mu_egl);
+    int r = egl_asegurar_bloqueado();
+    pthread_mutex_unlock(&mu_egl);
+    return r;
+}
+
+static void egl_desenlazar(void)
+{
+    if (edpy != EGL_NO_DISPLAY)
+        eglMakeCurrent(edpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
 }
 
 /* ---------- superficies overlay (WindowManager SurfaceView + EGL) ---------- */
@@ -320,8 +332,11 @@ void sup_pintar(Sup *s)
         dibujo_inicio(s->bw, s->bh);
         s->pintar(s);
         dibujo_fin();
-        eglSwapBuffers(edpy, s->p->es);
-        eglMakeCurrent(edpy, epbuf, epbuf, ectx);
+        if (!eglSwapBuffers(edpy, s->p->es))
+            LOGE("sup_pintar(%d): eglSwapBuffers falló (0x%x)", s->p->id, eglGetError());
+        egl_desenlazar();
+    } else {
+        LOGE("sup_pintar(%d): eglMakeCurrent falló (0x%x)", s->p->id, eglGetError());
     }
     pthread_mutex_unlock(&mu_egl);
 }
@@ -386,7 +401,7 @@ void sup_popup(Sup *s, const Monitor *m, int x, int y, int w, int h)
     /* Si la superficie anterior se perdió o cambió de tamaño, soltar EGLSurface antes de actualizar. */
     pthread_mutex_lock(&mu_egl);
     if (s->p->es != EGL_NO_SURFACE && (cambio_tam || s->p->surface_perdida)) {
-        eglMakeCurrent(edpy, epbuf, epbuf, ectx);
+        egl_desenlazar();
         eglDestroySurface(edpy, s->p->es);
         s->p->es = EGL_NO_SURFACE;
     }
@@ -405,7 +420,7 @@ void sup_popup(Sup *s, const Monitor *m, int x, int y, int w, int h)
     pthread_mutex_lock(&mu_egl);
     if (s->p->anw != anw || s->p->es == EGL_NO_SURFACE || cambio_tam) {
         if (s->p->es != EGL_NO_SURFACE) {
-            eglMakeCurrent(edpy, epbuf, epbuf, ectx);
+            egl_desenlazar();
             eglDestroySurface(edpy, s->p->es);
             s->p->es = EGL_NO_SURFACE;
         }
@@ -417,9 +432,12 @@ void sup_popup(Sup *s, const Monitor *m, int x, int y, int w, int h)
         if (s->p->es == EGL_NO_SURFACE) {
             LOGE("sup_popup(%d): eglCreateWindowSurface falló (0x%x)", id, eglGetError());
         } else {
-            eglMakeCurrent(edpy, s->p->es, s->p->es, ectx);
-            eglSwapInterval(edpy, 0);
-            eglMakeCurrent(edpy, epbuf, epbuf, ectx);
+            if (eglMakeCurrent(edpy, s->p->es, s->p->es, ectx)) {
+                eglSwapInterval(edpy, 0);
+                egl_desenlazar();
+            } else {
+                LOGE("sup_popup(%d): eglMakeCurrent inicial falló (0x%x)", id, eglGetError());
+            }
         }
         s->p->surface_perdida = 0;
     } else {
@@ -450,7 +468,7 @@ void sup_ocultar(Sup *s)
     int era_recibe = s->recibe;
     pthread_mutex_lock(&mu_egl);
     if (s->p->es != EGL_NO_SURFACE) {
-        eglMakeCurrent(edpy, epbuf, epbuf, ectx);
+        egl_desenlazar();
         eglDestroySurface(edpy, s->p->es);
         s->p->es = EGL_NO_SURFACE;
     }
@@ -517,7 +535,11 @@ int plat_esperar(int max_ms)
     if (auto_soltar) {
         auto_soltar = 0;
         shift_activo = 0;
-        if (!tap_vio_popup) android_jni_aviso_vacio();
+        if (captura_fallo) {
+            android_jni_aviso("No se pudo capturar la pantalla (elegí «Toda la pantalla» al activar)");
+        } else if (!tap_vio_popup) {
+            android_jni_aviso("No se encontró texto japonés bajo la burbuja");
+        }
         return 0;
     }
 
@@ -566,11 +588,13 @@ int plat_esperar(int max_ms)
 
         switch (ev.tipo) {
         case EV_SCAN_TAP:
+            LOGI("EV_SCAN_TAP en (%d, %d) dp", (int)lround(ev.x), (int)lround(ev.y));
             cursor_x = (int)lround(ev.x);
             cursor_y = (int)lround(ev.y);
             shift_activo = 1;
             auto_soltar = 1;
             tap_vio_popup = 0;
+            captura_fallo = 0;
             dismiss_pendiente = 0;
             break;
         case EV_SCAN_START:
@@ -856,7 +880,7 @@ static void renderizar_tarjeta_egl(uint8_t *out_rgba, int out_w, int out_h,
                                    const char *titulo, const char *lectura, const char *glosa)
 {
     pthread_mutex_lock(&mu_egl);
-    if (egl_asegurar()) {
+    if (egl_asegurar_bloqueado()) {
         pthread_mutex_unlock(&mu_egl);
         return;
     }
@@ -930,8 +954,9 @@ static void renderizar_tarjeta_egl(uint8_t *out_rgba, int out_w, int out_h,
         free(buf);
     }
     free(gs.g);
-    eglMakeCurrent(edpy, epbuf, epbuf, ectx);
+    egl_desenlazar();
     eglDestroySurface(edpy, pb);
+    eglReleaseThread();
     pthread_mutex_unlock(&mu_egl);
 }
 

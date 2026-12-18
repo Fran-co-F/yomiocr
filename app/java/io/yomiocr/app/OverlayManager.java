@@ -113,9 +113,16 @@ public final class OverlayManager {
             Thread.currentThread().interrupt();
         }
         Ventana v = vRef.get();
-        if (v == null) return null;
+        if (v == null) {
+            Log.e(TAG, "showOverlay(" + id + "): ventana nula");
+            return null;
+        }
         Surface s = v.surface;
-        return (s != null && s.isValid()) ? s : null;
+        if (s == null || !s.isValid()) {
+            Log.e(TAG, "showOverlay(" + id + "): Surface no lista tras espera (" + fw + "x" + fh + ")");
+            return null;
+        }
+        return s;
     }
 
     public void setOverlayInput(int id, boolean touchable) {

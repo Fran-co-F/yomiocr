@@ -188,7 +188,17 @@ public class OverlayService extends Service {
                     NativeBridge.triggerScanEnd();
                 } else if (!movido) {
                     /* Toque corto en la burbuja: buscar bajo su centro */
-                    NativeBridge.triggerScanTap(centroXDp(), centroYDp());
+                    burbuja.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    burbuja.setActivo(true);
+                    ui.postDelayed(() -> { if (burbuja != null && !escaneoVivo) burbuja.setActivo(false); }, 220);
+                    int cx = centroXDp(), cy = centroYDp();
+                    Log.i(TAG, "Toque en burbuja -> buscar en (" + cx + ", " + cy + ") dp, core=" + NativeBridge.isCoreRunning());
+                    if (!NativeBridge.isCoreRunning()) {
+                        NativeBridge.startCore();
+                        ui.postDelayed(() -> NativeBridge.triggerScanTap(cx, cy), 150);
+                    } else {
+                        NativeBridge.triggerScanTap(cx, cy);
+                    }
                 }
                 return true;
 

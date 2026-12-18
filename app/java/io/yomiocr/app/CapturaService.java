@@ -221,12 +221,12 @@ public class CapturaService extends Service {
         actualizarMetricasPantalla();
     }
 
-    /** Descarta cuadros viejos en cola antes de ocultar overlays y capturar. */
+    /** Descarta cuadros viejos en cola antes de ocultar overlays y capturar (sin pisar ultimoRgba). */
     public void descartarPendientes() {
         synchronized (frameLock) {
             if (imageReader == null) return;
             try (Image img = imageReader.acquireLatestImage()) {
-                if (img != null) copiarImagenBloqueado(img);
+                /* descartado para forzar cuadro fresco sin burbuja */
             } catch (Exception ignored) {
             }
         }
@@ -249,12 +249,13 @@ public class CapturaService extends Service {
             Image img = null;
             try {
                 img = imageReader.acquireLatestImage();
-                if (img == null && ultimoRgba == null) {
+                if (img == null) {
                     long seq = frameSeq;
-                    long fin = System.currentTimeMillis() + 500;
+                    long espera = ultimoRgba == null ? 600 : 180;
+                    long fin = System.currentTimeMillis() + espera;
                     while (frameSeq == seq && System.currentTimeMillis() < fin) {
                         try {
-                            frameLock.wait(50);
+                            frameLock.wait(40);
                         } catch (InterruptedException e) {
                             Thread.currentThread().interrupt();
                             break;
@@ -271,7 +272,10 @@ public class CapturaService extends Service {
                 if (img != null) img.close();
             }
 
-            if (ultimoRgba == null || ultimoW <= 0 || ultimoH <= 0) return null;
+            if (ultimoRgba == null || ultimoW <= 0 || ultimoH <= 0) {
+                Log.w(TAG, "capturarCuadro: sin cuadro disponible");
+                return null;
+            }
             meta[0] = ultimoW;
             meta[1] = ultimoH;
             meta[2] = ultimoStride;

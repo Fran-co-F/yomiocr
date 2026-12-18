@@ -54,8 +54,9 @@ void android_jni_overlay_input(int id, int recibe);
 void android_jni_overlay_ocultar(int id);
 void android_jni_sync_captura(void);
 void android_jni_restaurar_captura(void);
-void android_jni_aviso_vacio(void);
+void android_jni_aviso(const char *msg);
 int android_jni_copiar(const char *texto);
 void android_jni_abrir_url(const char *url);
+void android_captura_marcar_error(int err);
 
 #endif
