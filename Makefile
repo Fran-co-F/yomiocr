@@ -133,25 +133,90 @@ win-deps:
 	cd third_party/win && curl -sfLO https://github.com/microsoft/onnxruntime/releases/download/v1.27.0/onnxruntime-win-x64-1.27.0.zip \
 	  && python3 -I -c "import zipfile; zipfile.ZipFile('onnxruntime-win-x64-1.27.0.zip').extractall('.')"
 
-# ---------- Android (etapa 1: el núcleo por adb shell; ver src/android/ y tools/android-deps.sh) ----------
-# make android-deps  baja el NDK r27d, onnxruntime-android y las fuentes de las librerías y las compila (arm64-v8a)
+# ---------- Android (etapa 1: CLI por adb; etapa 2: APK con libyomiocr.so; ver src/android/ y app/) ----------
+# make android-deps  baja el NDK r27d, SDK (API 35), onnxruntime-android y compila las librerías (arm64-v8a)
 # make android       build/android/yomiocr (+ libonnxruntime.so al lado): se prueba con «yomiocr -t img.ppm:x,y»
-AND     = third_party/android
-AND_BIN = $(AND)/android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/bin
-AND_CC  = $(AND_BIN)/aarch64-linux-android26-clang
-AND_SYS = $(AND)/sysroot-arm64-v8a
+# make android-apk   build/android/yomiocr.apk (firmada con debug.keystore local)
+AND      = third_party/android
+AND_BIN  = $(AND)/android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/bin
+AND_CC   = $(AND_BIN)/aarch64-linux-android26-clang
+AND_SYS  = $(AND)/sysroot-arm64-v8a
+AND_SDK  = $(AND)/sdk
+AND_BT   = $(AND_SDK)/build-tools/35.0.0
+AND_JAR  = $(AND_SDK)/platforms/android-35/android.jar
+AND_KEY  = $(AND)/debug.keystore
+AND_CMD  = commandlinetools-linux-15859902_latest.zip
 AND_CFLAGS = -std=gnu11 -O2 -Wall -Wextra -Wno-missing-field-initializers -Isrc -I$(AND_SYS)/include \
              -I$(AND_SYS)/include/freetype2 -I$(AND_SYS)/include/harfbuzz -I$(AND)/ort/headers -DYOMI_VERSION='"$(VERSION)"'
-AND_SRC = $(OBJS:%=src/%.c) src/android/plat_cli.c src/linux/archivos.c
-android: build/android/yomiocr
+AND_SRC  = $(OBJS:%=src/%.c) src/android/plat_cli.c src/linux/archivos.c
+AND_APP_SRC = $(OBJS:%=src/%.c) src/android/archivos.c src/android/captura.c src/android/plat.c src/android/jni.c
+AND_JAVA = $(wildcard app/java/io/yomiocr/app/*.java)
+AND_RES  = $(wildcard app/res/values/*.xml)
 
-build/android/yomiocr: $(AND_SRC) src/*.h src/android/*.c
+android: build/android/yomiocr
+android-lib: build/android/apk/lib/arm64-v8a/libyomiocr.so
+android-apk: build/android/yomiocr.apk
+
+build/android/yomiocr: $(AND_SRC) src/*.h src/android/plat_cli.c
 	mkdir -p build/android
 	$(AND_CC) $(AND_CFLAGS) -o $@ $(AND_SRC) -L$(AND_SYS)/lib -L$(AND)/ort/jni/arm64-v8a -lonnxruntime \
 	  -lfreetype -lharfbuzz -ljson-c -lpng16 -ljpeg -lGLESv2 -lEGL -lz -llog -lm -Wl,-rpath,'$$ORIGIN'
 	cp $(AND)/ort/jni/arm64-v8a/libonnxruntime.so build/android/
 
-android-deps:
+build/android/apk/lib/arm64-v8a/libyomiocr.so: $(AND_APP_SRC) src/*.h src/android/android_interno.h
+	mkdir -p build/android/apk/lib/arm64-v8a
+	$(AND_CC) $(AND_CFLAGS) -shared -fPIC -Dmain=yomi_main -Wl,-z,max-page-size=16384 -Wl,--gc-sections -o $@ $(AND_APP_SRC) \
+	  -L$(AND_SYS)/lib -L$(AND)/ort/jni/arm64-v8a -lonnxruntime \
+	  -lfreetype -lharfbuzz -ljson-c -lpng16 -ljpeg -landroid -ljnigraphics -lGLESv2 -lEGL -lz -llog -lm
+	$(AND_BIN)/llvm-strip --strip-unneeded $@
+	cp $(AND)/ort/jni/arm64-v8a/libonnxruntime.so build/android/apk/lib/arm64-v8a/
+
+$(AND_KEY):
+	mkdir -p $(AND)
+	keytool -genkeypair -v -keystore $@ -storepass android -keypass android -alias androiddebugkey \
+	  -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=yomiocr,O=yomiocr,C=AR"
+
+build/android/yomiocr.apk: build/android/apk/lib/arm64-v8a/libyomiocr.so app/AndroidManifest.xml $(AND_JAVA) $(AND_RES) data/deconjugator.json yomiocr.svg tools/prueba-img.py $(AND_KEY)
+	rm -rf build/android/apk/res build/android/apk/gen build/android/apk/obj build/android/apk/dex build/android/apk/assets build/android/apk/flat
+	mkdir -p build/android/apk/res/mipmap-mdpi build/android/apk/res/mipmap-hdpi build/android/apk/res/mipmap-xhdpi \
+	         build/android/apk/res/mipmap-xxhdpi build/android/apk/res/mipmap-xxxhdpi \
+	         build/android/apk/gen build/android/apk/obj build/android/apk/dex build/android/apk/assets/modelos build/android/apk/flat
+	cp -r app/res/* build/android/apk/res/
+	rsvg-convert -w 48 -h 48 -o build/android/apk/res/mipmap-mdpi/ic_launcher.png yomiocr.svg
+	rsvg-convert -w 72 -h 72 -o build/android/apk/res/mipmap-hdpi/ic_launcher.png yomiocr.svg
+	rsvg-convert -w 96 -h 96 -o build/android/apk/res/mipmap-xhdpi/ic_launcher.png yomiocr.svg
+	rsvg-convert -w 144 -h 144 -o build/android/apk/res/mipmap-xxhdpi/ic_launcher.png yomiocr.svg
+	rsvg-convert -w 192 -h 192 -o build/android/apk/res/mipmap-xxxhdpi/ic_launcher.png yomiocr.svg
+	cp data/deconjugator.json build/android/apk/assets/
+	python3 tools/prueba-img.py build/android/apk/assets/prueba.png
+	if [ -f data/jitendex.ydx ] && [ "$${INCLUIR_DIC:-0}" = "1" ]; then cp data/jitendex.ydx build/android/apk/assets/; fi
+	for m in $(wildcard $(addprefix $(DATOS)/modelos/,$(MODELOS_MEIKI)) \
+	  $(addprefix $(HOME)/.cache/huggingface/hub/models--rtr46--*/snapshots/*/,$(MODELOS_MEIKI))); do \
+	  cp -u $$m build/android/apk/assets/modelos/; done
+	$(AND_BT)/aapt2 compile --dir build/android/apk/res -o build/android/apk/flat/res.zip
+	$(AND_BT)/aapt2 link -I $(AND_JAR) --manifest app/AndroidManifest.xml \
+	  -A build/android/apk/assets --java build/android/apk/gen \
+	  -o build/android/apk/unaligned.apk build/android/apk/flat/res.zip
+	javac --release 11 -classpath $(AND_JAR) -d build/android/apk/obj $(AND_JAVA) \
+	  $$(find build/android/apk/gen -name '*.java')
+	$(AND_BT)/d8 --min-api 26 --lib $(AND_JAR) --output build/android/apk/dex \
+	  $$(find build/android/apk/obj -name '*.class')
+	cd build/android/apk/dex && zip -q ../unaligned.apk classes.dex
+	cd build/android/apk && zip -q -0 unaligned.apk lib/arm64-v8a/libyomiocr.so lib/arm64-v8a/libonnxruntime.so
+	$(AND_BT)/zipalign -P 16 -f 4 build/android/apk/unaligned.apk build/android/apk/aligned.apk
+	$(AND_BT)/apksigner sign --ks $(AND_KEY) --ks-pass pass:android --key-pass pass:android \
+	  --out $@ build/android/apk/aligned.apk
+	@echo "listo: $@"
+
+android-sdk:
+	mkdir -p $(AND)/sdk/cmdline-tools
+	cd $(AND) && [ -f $(AND_CMD) ] || curl -fLO https://dl.google.com/android/repository/$(AND_CMD)
+	if [ ! -d $(AND)/sdk/cmdline-tools/latest ]; then \
+	  bsdtar -xf $(AND)/$(AND_CMD) -C $(AND)/sdk/cmdline-tools && \
+	  mv $(AND)/sdk/cmdline-tools/cmdline-tools $(AND)/sdk/cmdline-tools/latest; fi
+	yes | $(AND)/sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=$(AND)/sdk "platforms;android-35" "build-tools;35.0.0"
+
+android-deps: android-sdk
 	mkdir -p $(AND)/src
 	cd $(AND) && [ -d android-ndk-r27d ] || { curl -fLO https://dl.google.com/android/repository/android-ndk-r27d-linux.zip \
 	  && bsdtar -xf android-ndk-r27d-linux.zip; }
@@ -251,4 +316,4 @@ test: | build/linux
 	  $(shell pkg-config --cflags --libs json-c) -ljpeg -lm -o build/test_core
 	./build/test_core
 
-.PHONY: android android-deps win win-deps win-instalador all clean install uninstall modelos modelos-mida gpu diccionario test
+.PHONY: android android-lib android-apk android-sdk android-deps win win-deps win-instalador all clean install uninstall modelos modelos-mida gpu diccionario test

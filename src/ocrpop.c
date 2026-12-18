@@ -1745,6 +1745,13 @@ static void cargar_diccionarios(void)
 
 int main(int argc, char **argv)
 {
+    salir = pausado = 0;
+    estado = INACTIVO;
+    popup_vivo = marca_viva = popup_dentro = 0;
+    cache_valida = 0;
+    nlineas = 0;
+    hit_linea = hit_car = -1;
+    optind = 1;
     char ruta_reglas[PATH_MAX];
     const char *pd = NULL, *prueba_arg = NULL;
     int o, config = 0;
@@ -1787,8 +1794,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "(texto vertical deshabilitado: corré make modelos para bajar el modelo)\n");
     }
     cargar_diccionarios();
-    if ((dic_fijo && !ndics) || !(dc = deconj_cargar(ruta_reglas)) || !(fuente = fuente_abrir(cfg.fuente)) ||
-        plat_iniciar(&puntero))
+    if ((dic_fijo && !ndics) || !(dc = deconj_cargar(ruta_reglas)) ||
+        (!fuente && !(fuente = fuente_abrir(cfg.fuente))) || plat_iniciar(&puntero))
         return 1;
     popup.pintar = pintar;
     popup.refrescar = refrescar;
@@ -1890,11 +1897,16 @@ int main(int argc, char **argv)
     ocultar();
     tray_cerrar();
     ocr_cerrar(ocr);
+    ocr = NULL;
     deconj_liberar(dc);
+    dc = NULL;
     for (int i = 0; i < ndics; i++) dic_cerrar(&dics[i]);
     for (int i = 0; i < nfreqs; i++) dic_cerrar(&freqs[i]);
+    ndics = nfreqs = 0;
     imagen_liberar(&captura);
     imagen_liberar(&pantalla);
+    captura.w = captura.h = pantalla.w = pantalla.h = 0;
+    capturar_liberar();
     if (codigo) plat_explicar_error();
     return codigo;
 }
