@@ -46,7 +46,6 @@ public class CapturaService extends Service {
     public static final String EXTRA_RESULT_DATA = "result_data";
 
     private static volatile CapturaService instancia;
-    private static volatile Runnable onStateChanged;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private MediaProjection projection;
@@ -66,10 +65,6 @@ public class CapturaService extends Service {
 
     public static boolean isRunning() {
         return instancia != null && instancia.projection != null;
-    }
-
-    public static void setOnStateChanged(Runnable r) {
-        onStateChanged = r;
     }
 
     public static CapturaService getInstance() {
@@ -167,7 +162,6 @@ public class CapturaService extends Service {
             }
         }).start();
 
-        notificarCambioEstado();
         Log.i(TAG, "MediaProjection activa: " + dispW + "x" + dispH + " (density=" + dispDensity + ")");
         return START_NOT_STICKY;
     }
@@ -358,15 +352,9 @@ public class CapturaService extends Service {
         OverlayManager om = OverlayManager.getInstance();
         if (om != null) om.hideAll();
         if (instancia == this) instancia = null;
-        notificarCambioEstado();
         if (porSistema) {
             ui.post(() -> Toast.makeText(this, "yomiocr: captura detenida por el sistema", Toast.LENGTH_SHORT).show());
         }
-    }
-
-    private static void notificarCambioEstado() {
-        Runnable r = onStateChanged;
-        if (r != null) r.run();
     }
 
     @Override
