@@ -133,6 +133,38 @@ win-deps:
 	cd third_party/win && curl -sfLO https://github.com/microsoft/onnxruntime/releases/download/v1.27.0/onnxruntime-win-x64-1.27.0.zip \
 	  && python3 -I -c "import zipfile; zipfile.ZipFile('onnxruntime-win-x64-1.27.0.zip').extractall('.')"
 
+# ---------- Android (etapa 1: el núcleo por adb shell; ver src/android/ y tools/android-deps.sh) ----------
+# make android-deps  baja el NDK r27d, onnxruntime-android y las fuentes de las librerías y las compila (arm64-v8a)
+# make android       build/android/yomiocr (+ libonnxruntime.so al lado): se prueba con «yomiocr -t img.ppm:x,y»
+AND     = third_party/android
+AND_BIN = $(AND)/android-ndk-r27d/toolchains/llvm/prebuilt/linux-x86_64/bin
+AND_CC  = $(AND_BIN)/aarch64-linux-android26-clang
+AND_SYS = $(AND)/sysroot-arm64-v8a
+AND_CFLAGS = -std=gnu11 -O2 -Wall -Wextra -Wno-missing-field-initializers -Isrc -I$(AND_SYS)/include \
+             -I$(AND_SYS)/include/freetype2 -I$(AND_SYS)/include/harfbuzz -I$(AND)/ort/headers -DYOMI_VERSION='"$(VERSION)"'
+AND_SRC = $(OBJS:%=src/%.c) src/android/plat_cli.c src/linux/archivos.c
+android: build/android/yomiocr
+
+build/android/yomiocr: $(AND_SRC) src/*.h src/android/*.c
+	mkdir -p build/android
+	$(AND_CC) $(AND_CFLAGS) -o $@ $(AND_SRC) -L$(AND_SYS)/lib -L$(AND)/ort/jni/arm64-v8a -lonnxruntime \
+	  -lfreetype -lharfbuzz -ljson-c -lpng16 -ljpeg -lGLESv2 -lEGL -lz -llog -lm -Wl,-rpath,'$$ORIGIN'
+	cp $(AND)/ort/jni/arm64-v8a/libonnxruntime.so build/android/
+
+android-deps:
+	mkdir -p $(AND)/src
+	cd $(AND) && [ -d android-ndk-r27d ] || { curl -fLO https://dl.google.com/android/repository/android-ndk-r27d-linux.zip \
+	  && bsdtar -xf android-ndk-r27d-linux.zip; }
+	cd $(AND) && [ -d ort ] || { curl -fLO https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.27.0/onnxruntime-android-1.27.0.aar \
+	  && mkdir ort && bsdtar -xf onnxruntime-android-1.27.0.aar -C ort; }
+	cd $(AND)/src && for u in https://download.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz \
+	  https://github.com/harfbuzz/harfbuzz/releases/download/10.2.0/harfbuzz-10.2.0.tar.xz \
+	  https://github.com/json-c/json-c/archive/refs/tags/json-c-0.18-20240915.tar.gz \
+	  https://download.sourceforge.net/libpng/libpng-1.6.44.tar.xz \
+	  https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.0.4/libjpeg-turbo-3.0.4.tar.gz; do \
+	  [ -f $$(basename $$u) ] || curl -fLO $$u; done
+	tools/android-deps.sh
+
 build/linux: | build
 	mkdir -p build/linux
 
@@ -219,4 +251,4 @@ test: | build/linux
 	  $(shell pkg-config --cflags --libs json-c) -ljpeg -lm -o build/test_core
 	./build/test_core
 
-.PHONY: win win-deps win-instalador all clean install uninstall modelos modelos-mida gpu diccionario test
+.PHONY: android android-deps win win-deps win-instalador all clean install uninstall modelos modelos-mida gpu diccionario test
