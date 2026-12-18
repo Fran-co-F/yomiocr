@@ -242,6 +242,8 @@ La app de Android (`arm64-v8a`, Android 8+ / API 26+) usa el mismo núcleo en C 
 - **diccionarios y modelos:** los modelos de meikiocr se empaquetan en la APK (si fueron bajados con
   `make modelos`); los de «mida + VOCR6» no se empaquetan por su licencia no comercial, pero se pueden
   importar desde la app (al igual que cualquier diccionario `.ydx` generado con `tools/importar.py`).
+  La APK no trae diccionario (hay que importar uno) y lleva las licencias de lo que reparte en
+  `assets/licencias/` (si se arma con `INCLUIR_DIC=1`, trae Jitendex, CC BY-SA 4.0).
 - **HyperOS / MIUI (Xiaomi/POCO/Redmi):** la app ofrece accesos directos para excluirla del ahorro de
   batería y habilitar «ventanas emergentes en segundo plano» e «inicio automático».
 

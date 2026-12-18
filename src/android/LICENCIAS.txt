@@ -1,0 +1,20 @@
+yomiocr para Android - licencias de lo que viene en esta APK
+
+yomiocr: GPL-3.0-or-later (yomiocr-LICENSE.txt). Código fuente:
+https://github.com/Fran-co-F/yomiocr
+
+deconjugator.json: de meikipop (rtr46, GPL-3.0), https://github.com/rtr46/meikipop
+
+modelos/*.onnx: modelos de meikiocr (rtr46, Apache-2.0), https://github.com/rtr46/meikiocr
+y https://huggingface.co/rtr46. Los modelos «mida + VOCR6» NO vienen en la APK (los pesos de
+VOCR6 son de uso no comercial).
+
+libonnxruntime.so: Microsoft, MIT (onnxruntime/LICENSE, onnxruntime/ThirdPartyNotices.txt).
+
+FreeType (freetype/FTL.TXT, proyecto FreeType License), HarfBuzz, json-c, libpng y libjpeg-turbo
+van enlazadas dentro de libyomiocr.so; la licencia de cada una está en su carpeta.
+
+Fuente de letra: la del sistema (Noto Sans CJK).
+
+Diccionarios: esta APK no trae ninguno (se importan desde la app). Si una APK trae
+jitendex.ydx: Jitendex (https://jitendex.org), CC BY-SA 4.0, basado en JMdict (EDRDG, CC BY-SA 4.0).

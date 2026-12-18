@@ -183,7 +183,7 @@ $(AND_KEY):
 	keytool -genkeypair -v -keystore $@ -storepass android -keypass android -alias androiddebugkey \
 	  -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=yomiocr,O=yomiocr,C=AR"
 
-build/android/yomiocr.apk: build/android/apk/lib/arm64-v8a/libyomiocr.so app/AndroidManifest.xml $(AND_JAVA) $(AND_RES) data/deconjugator.json yomiocr.svg tools/prueba-img.py $(AND_KEY) $(AND_DIC_TAG)
+build/android/yomiocr.apk: build/android/apk/lib/arm64-v8a/libyomiocr.so src/android/LICENCIAS.txt app/AndroidManifest.xml $(AND_JAVA) $(AND_RES) data/deconjugator.json yomiocr.svg tools/prueba-img.py $(AND_KEY) $(AND_DIC_TAG)
 	rm -rf build/android/apk/res build/android/apk/gen build/android/apk/obj build/android/apk/dex build/android/apk/assets build/android/apk/flat
 	mkdir -p build/android/apk/res/mipmap-mdpi build/android/apk/res/mipmap-hdpi build/android/apk/res/mipmap-xhdpi \
 	         build/android/apk/res/mipmap-xxhdpi build/android/apk/res/mipmap-xxxhdpi \
@@ -195,6 +195,18 @@ build/android/yomiocr.apk: build/android/apk/lib/arm64-v8a/libyomiocr.so app/And
 	rsvg-convert -w 144 -h 144 -o build/android/apk/res/mipmap-xxhdpi/ic_launcher.png yomiocr.svg
 	rsvg-convert -w 192 -h 192 -o build/android/apk/res/mipmap-xxxhdpi/ic_launcher.png yomiocr.svg
 	cp data/deconjugator.json build/android/apk/assets/
+	# licencias de lo que se reparte (las fuentes salen de make android-deps)
+	mkdir -p build/android/apk/assets/licencias/onnxruntime build/android/apk/assets/licencias/freetype \
+	  build/android/apk/assets/licencias/harfbuzz build/android/apk/assets/licencias/json-c \
+	  build/android/apk/assets/licencias/libpng build/android/apk/assets/licencias/libjpeg-turbo
+	cp $(AND)/ort-licencias/* build/android/apk/assets/licencias/onnxruntime/
+	cp $(AND)/build/freetype-2.13.3/docs/FTL.TXT build/android/apk/assets/licencias/freetype/
+	cp $(AND)/build/harfbuzz-10.2.0/COPYING build/android/apk/assets/licencias/harfbuzz/
+	cp $(AND)/build/json-c-json-c-0.18-20240915/COPYING build/android/apk/assets/licencias/json-c/
+	cp $(AND)/build/libpng-1.6.44/LICENSE build/android/apk/assets/licencias/libpng/
+	cp $(AND)/build/libjpeg-turbo-3.0.4/LICENSE.md build/android/apk/assets/licencias/libjpeg-turbo/
+	cp LICENSE build/android/apk/assets/licencias/yomiocr-LICENSE.txt
+	cp src/android/LICENCIAS.txt build/android/apk/assets/licencias/LEEME.txt
 	python3 tools/prueba-img.py build/android/apk/assets/prueba.png
 	if [ -f data/jitendex.ydx ] && [ "$(INCLUIR_DIC)" = "1" ]; then cp data/jitendex.ydx build/android/apk/assets/; fi
 	for m in $(wildcard $(addprefix $(DATOS)/modelos/,$(MODELOS_MEIKI)) \
@@ -235,6 +247,8 @@ android-deps: android-sdk
 	  https://download.sourceforge.net/libpng/libpng-1.6.44.tar.xz \
 	  https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.0.4/libjpeg-turbo-3.0.4.tar.gz; do \
 	  [ -f $$(basename $$u) ] || curl -fLO $$u; done
+	mkdir -p $(AND)/ort-licencias && cd $(AND)/ort-licencias && for f in LICENSE ThirdPartyNotices.txt; do \
+	  [ -f $$f ] || curl -fLO https://raw.githubusercontent.com/microsoft/onnxruntime/v1.27.0/$$f; done
 	tools/android-deps.sh
 
 build/linux: | build
