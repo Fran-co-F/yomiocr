@@ -91,6 +91,25 @@ public final class BubbleOverlay {
         });
     }
 
+    public void recenter() {
+        ui.post(() -> {
+            if (burbuja == null || wm == null || lp == null) {
+                show();
+                return;
+            }
+            DisplayMetrics dm = new DisplayMetrics();
+            if (wm.getDefaultDisplay() != null) wm.getDefaultDisplay().getRealMetrics(dm);
+            else dm = ctx.getResources().getDisplayMetrics();
+            lp.x = Math.max(0, dm.widthPixels - tamPx - Math.round(16 * density));
+            lp.y = Math.max(0, dm.heightPixels / 3);
+            burbuja.setVisibility(View.VISIBLE);
+            try {
+                wm.updateViewLayout(burbuja, lp);
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
     public void hide() {
         ui.post(() -> {
             cancelarLongPress();

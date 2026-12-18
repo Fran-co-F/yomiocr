@@ -6,7 +6,6 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
@@ -18,7 +17,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
@@ -30,25 +28,25 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.File;
-import java.io.FileOutputStream;
 import java.io.InputStream;
-import java.util.ArrayList;
-import java.util.List;
 
+/**
+ * Pantalla de permisos, estado del servicio, accesos de HyperOS y prueba offline de OCR.
+ * Accesible desde el menú contextual del ícono («Permisos y prueba»), la notificación o Ajustes.
+ */
 public class MainActivity extends Activity {
     private static final int REQ_MEDIA_PROJECTION = 1001;
     private static final int REQ_NOTIF = 1002;
     private static final int REQ_OVERLAY = 1003;
-    private static final int REQ_IMPORT_DIC = 1004;
-    private static final int REQ_IMPORT_MODELO = 1005;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private TextView txtEstado;
-    private TextView txtRecursos;
-    private Button btnPermisoOverlay;
-    private Button btnBateria;
+    private UiStyle st;
+
+    private TextView badgeEstado;
     private Button btnCaptura;
+    private TextView badgeOverlay;
+    private TextView badgeBateria;
+    private TextView txtPrueba;
     private ImageView imgPrueba;
     private Bitmap bmpEntrada;
 
@@ -61,55 +59,36 @@ public class MainActivity extends Activity {
         NativeBridge.initPaths(getFilesDir().getAbsolutePath(), getCacheDir().getAbsolutePath());
         NativeBridge.updateDisplay(dm.widthPixels, dm.heightPixels, dm.density, 0);
 
+        st = new UiStyle(this);
+
         ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(UiStyle.C_BG);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        int pad = (int) (16 * dm.density);
-        root.setPadding(pad, pad * 2, pad, pad * 2);
+        root.setPadding(st.dp(16), st.dp(40), st.dp(16), st.dp(24));
         scroll.addView(root);
+
+        /* Encabezado */
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0, 0, 0, st.dp(14));
 
         TextView titulo = new TextView(this);
         titulo.setText("yomiocr " + NativeBridge.getVersion());
-        titulo.setTextColor(Color.parseColor("#E3E3E8"));
+        titulo.setTextColor(UiStyle.C_TEXT);
         titulo.setTextSize(22f);
         titulo.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(titulo);
+        header.addView(titulo, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        txtEstado = new TextView(this);
-        txtEstado.setText("Copiando assets y preparando...");
-        txtEstado.setTextColor(Color.parseColor("#B8B8C8"));
-        txtEstado.setTextSize(14f);
-        txtEstado.setPadding(0, pad / 2, 0, pad / 2);
-        root.addView(txtEstado);
+        badgeEstado = st.badge("Inactivo", UiStyle.C_ACCENT_SOFT, UiStyle.C_MUTED);
+        header.addView(badgeEstado);
+        root.addView(header);
 
-        btnPermisoOverlay = new Button(this);
-        btnPermisoOverlay.setOnClickListener(v -> pedirPermisoOverlay());
-        root.addView(btnPermisoOverlay);
+        /* Tarjeta 1: Burbuja y accesos a ajustes */
+        LinearLayout cCtrl = st.card(root, "Burbuja y configuración");
 
-        btnBateria = new Button(this);
-        btnBateria.setOnClickListener(v -> HyperOsHelper.pedirExencionBateria(this));
-        root.addView(btnBateria);
-
-        if (HyperOsHelper.esHyperOsOMiui()) {
-            TextView txtHyper = new TextView(this);
-            txtHyper.setText("HyperOS / Xiaomi: habilitá «Ventanas emergentes en segundo plano» e «Inicio automático» para que el sistema no cierre la burbuja.");
-            txtHyper.setTextColor(Color.parseColor("#E0B870"));
-            txtHyper.setTextSize(12.5f);
-            txtHyper.setPadding(0, pad / 3, 0, pad / 4);
-            root.addView(txtHyper);
-
-            Button btnEmergentes = new Button(this);
-            btnEmergentes.setText("HyperOS: ventanas emergentes en 2.º plano");
-            btnEmergentes.setOnClickListener(v -> HyperOsHelper.abrirPermisosEmergentes(this));
-            root.addView(btnEmergentes);
-
-            Button btnAutostart = new Button(this);
-            btnAutostart.setText("HyperOS: inicio automático");
-            btnAutostart.setOnClickListener(v -> HyperOsHelper.abrirInicioAutomatico(this));
-            root.addView(btnAutostart);
-        }
-
-        btnCaptura = new Button(this);
+        btnCaptura = st.button("Activar burbuja flotante", true);
         btnCaptura.setOnClickListener(v -> {
             if (CapturaService.isRunning()) {
                 Intent stop = new Intent(this, CapturaService.class);
@@ -117,49 +96,87 @@ public class MainActivity extends Activity {
                 startService(stop);
             } else {
                 if (!Settings.canDrawOverlays(this)) {
-                    Toast.makeText(this, "Primero otorgá el permiso «Mostrar sobre otras apps»", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Primero otorgá «Mostrar sobre otras apps»", Toast.LENGTH_SHORT).show();
                     pedirPermisoOverlay();
                     return;
                 }
                 pedirPermisoCaptura();
             }
         });
-        root.addView(btnCaptura);
+        cCtrl.addView(btnCaptura, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        Button btnAjustes = new Button(this);
-        btnAjustes.setText("Ajustes y Anki");
-        btnAjustes.setOnClickListener(v -> startActivity(new Intent(this, SettingsActivity.class)));
-        root.addView(btnAjustes);
+        LinearLayout rowTabs = new LinearLayout(this);
+        rowTabs.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rlp.topMargin = st.dp(10);
 
-        Button btnImportDic = new Button(this);
-        btnImportDic.setText("Importar diccionario (.ydx)");
-        btnImportDic.setOnClickListener(v -> abrirSelector(REQ_IMPORT_DIC));
-        root.addView(btnImportDic);
+        Button bPop = st.smallButton("Popup / OCR", UiStyle.C_ACCENT_SOFT, UiStyle.C_TEXT);
+        bPop.setOnClickListener(v -> abrirAjustes(SettingsActivity.ACTION_TAB_POPUP));
+        Button bAnki = st.smallButton("Anki", UiStyle.C_ACCENT_SOFT, UiStyle.C_TEXT);
+        bAnki.setOnClickListener(v -> abrirAjustes(SettingsActivity.ACTION_TAB_ANKI));
+        Button bDics = st.smallButton("Diccionarios", UiStyle.C_ACCENT_SOFT, UiStyle.C_TEXT);
+        bDics.setOnClickListener(v -> abrirAjustes(SettingsActivity.ACTION_TAB_DICS));
 
-        Button btnImportModelo = new Button(this);
-        btnImportModelo.setText("Importar modelo OCR opcional (.onnx)");
-        btnImportModelo.setOnClickListener(v -> abrirSelector(REQ_IMPORT_MODELO));
-        root.addView(btnImportModelo);
+        LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        b1.rightMargin = st.dp(6);
+        LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        b2.rightMargin = st.dp(6);
+        LinearLayout.LayoutParams b3 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        rowTabs.addView(bPop, b1);
+        rowTabs.addView(bAnki, b2);
+        rowTabs.addView(bDics, b3);
+        cCtrl.addView(rowTabs, rlp);
 
-        txtRecursos = new TextView(this);
-        txtRecursos.setTextColor(Color.parseColor("#9AA0B4"));
-        txtRecursos.setTextSize(12.5f);
-        txtRecursos.setPadding(0, pad / 2, 0, pad / 2);
-        root.addView(txtRecursos);
+        TextView tip = new TextView(this);
+        tip.setText("Atajo rápido: tocar el ícono de yomiocr saca la burbuja directo; mantenerlo apretado abre cada pestaña de ajustes.");
+        tip.setTextColor(UiStyle.C_MUTED);
+        tip.setTextSize(12f);
+        tip.setPadding(0, st.dp(10), 0, 0);
+        cCtrl.addView(tip);
 
-        Button btnProbarAsset = new Button(this);
-        btnProbarAsset.setText("Probar OCR sobre imagen de prueba");
-        btnProbarAsset.setOnClickListener(v -> ejecutarPruebaAsset(120, 80));
-        root.addView(btnProbarAsset);
+        /* Tarjeta 2: Permisos del sistema y HyperOS */
+        LinearLayout cPerm = st.card(root, "Permisos");
+        badgeOverlay = filaPermiso(cPerm, "Mostrar sobre otras apps",
+                "Necesario para la burbuja y el popup", v -> pedirPermisoOverlay());
+        st.divider(cPerm);
+        badgeBateria = filaPermiso(cPerm, "Sin ahorro de batería",
+                "Evita que el sistema cierre la captura", v -> HyperOsHelper.pedirExencionBateria(this));
+
+        if (HyperOsHelper.esHyperOsOMiui()) {
+            st.divider(cPerm);
+            filaAccion(cPerm, "HyperOS: ventanas emergentes en 2.º plano",
+                    "Permite dibujar el popup sobre otras apps",
+                    v -> HyperOsHelper.abrirPermisosEmergentes(this));
+            st.divider(cPerm);
+            filaAccion(cPerm, "HyperOS: inicio automático",
+                    "Evita que Xiaomi cierre el servicio al salir",
+                    v -> HyperOsHelper.abrirInicioAutomatico(this));
+        }
+
+        /* Tarjeta 3: Prueba rápida offline */
+        LinearLayout cTest = st.card(root, "Prueba offline (OCR + diccionario)");
+
+        txtPrueba = new TextView(this);
+        txtPrueba.setText("Preparando assets...");
+        txtPrueba.setTextColor(UiStyle.C_MUTED);
+        txtPrueba.setTextSize(13f);
+        txtPrueba.setPadding(0, 0, 0, st.dp(10));
+        cTest.addView(txtPrueba);
+
+        Button btnProbar = st.button("Probar OCR sobre imagen de muestra", false);
+        btnProbar.setOnClickListener(v -> ejecutarPruebaAsset(120, 80));
+        cTest.addView(btnProbar, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         imgPrueba = new ImageView(this);
         imgPrueba.setAdjustViewBounds(true);
         imgPrueba.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = pad;
-        lp.gravity = Gravity.CENTER_HORIZONTAL;
-        root.addView(imgPrueba, lp);
+        ilp.topMargin = st.dp(10);
+        cTest.addView(imgPrueba, ilp);
 
         imgPrueba.setOnTouchListener((v, ev) -> {
             if (ev.getAction() == MotionEvent.ACTION_UP && bmpEntrada != null && v.getWidth() > 0 && v.getHeight() > 0) {
@@ -185,13 +202,81 @@ public class MainActivity extends Activity {
                 }
                 ui.post(() -> {
                     if (bmpEntrada != null) imgPrueba.setImageBitmap(bmpEntrada);
-                    txtEstado.setText("Listo. Activá yomiocr y usá la burbuja «読» sobre cualquier app.");
+                    txtPrueba.setText("Tocá el botón o cualquier palabra japonesa de la imagen para probar.");
                     refrescarEstado();
                 });
             } catch (Exception e) {
-                ui.post(() -> txtEstado.setText("Error al inicializar: " + e.getMessage()));
+                ui.post(() -> txtPrueba.setText("Error al inicializar: " + e.getMessage()));
             }
         }).start();
+    }
+
+    private TextView filaPermiso(LinearLayout parent, String titulo, String sub, android.view.View.OnClickListener click) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, st.dp(4), 0, st.dp(4));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(this);
+        t.setText(titulo);
+        t.setTextColor(UiStyle.C_TEXT);
+        t.setTextSize(14f);
+        texts.addView(t);
+
+        TextView s = new TextView(this);
+        s.setText(sub);
+        s.setTextColor(UiStyle.C_MUTED);
+        s.setTextSize(12f);
+        texts.addView(s);
+
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.rightMargin = st.dp(10);
+        row.addView(texts, tlp);
+
+        TextView badge = st.badge("Falta", UiStyle.C_WARN_BG, UiStyle.C_WARN);
+        row.addView(badge);
+        row.setOnClickListener(click);
+        parent.addView(row);
+        return badge;
+    }
+
+    private void filaAccion(LinearLayout parent, String titulo, String sub, android.view.View.OnClickListener click) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, st.dp(4), 0, st.dp(4));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView t = new TextView(this);
+        t.setText(titulo);
+        t.setTextColor(UiStyle.C_TEXT);
+        t.setTextSize(14f);
+        texts.addView(t);
+
+        TextView s = new TextView(this);
+        s.setText(sub);
+        s.setTextColor(UiStyle.C_MUTED);
+        s.setTextSize(12f);
+        texts.addView(s);
+
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.rightMargin = st.dp(10);
+        row.addView(texts, tlp);
+
+        Button btn = st.smallButton("Abrir", UiStyle.C_ACCENT_SOFT, UiStyle.C_BLUE);
+        btn.setOnClickListener(click);
+        row.addView(btn);
+        row.setOnClickListener(click);
+        parent.addView(row);
+    }
+
+    private void abrirAjustes(String action) {
+        Intent i = new Intent(this, SettingsActivity.class);
+        i.setAction(action);
+        startActivity(i);
     }
 
     @Override
@@ -204,51 +289,22 @@ public class MainActivity extends Activity {
         boolean tieneOverlay = Settings.canDrawOverlays(this);
         boolean sinAhorro = HyperOsHelper.ignoraOptimizacionBateria(this);
         boolean activa = CapturaService.isRunning();
-        btnPermisoOverlay.setText(tieneOverlay
-                ? "Permiso «Mostrar sobre otras apps»: OK"
-                : "Otorgar permiso «Mostrar sobre otras apps»");
-        btnPermisoOverlay.setEnabled(!tieneOverlay);
-        btnBateria.setText(sinAhorro
-                ? "Ahorro de batería: sin restricciones (OK)"
-                : "Excluir del ahorro de batería (recomendado)");
-        btnBateria.setEnabled(!sinAhorro);
-        btnCaptura.setText(activa ? "Detener yomiocr" : "Activar yomiocr (burbuja + captura)");
-        actualizarResumenRecursos();
-    }
 
-    private void actualizarResumenRecursos() {
-        File base = new File(getFilesDir(), "yomiocr");
-        List<String> dics = new ArrayList<>();
-        File jit = new File(base, "jitendex.ydx");
-        if (jit.exists()) dics.add(jit.getName());
-        File ddir = new File(base, "diccionarios");
-        File[] fl = ddir.listFiles();
-        if (fl != null) {
-            for (File f : fl) {
-                if (f.isFile() && f.getName().endsWith(".ydx")) dics.add(f.getName());
-            }
-        }
-        List<String> mods = new ArrayList<>();
-        File mdir = new File(base, "modelos");
-        File[] ml = mdir.listFiles();
-        if (ml != null) {
-            for (File f : ml) {
-                if (f.isFile() && f.getName().endsWith(".onnx")) mods.add(f.getName());
-            }
-        }
-        StringBuilder sb = new StringBuilder();
-        sb.append("Diccionarios (").append(dics.size()).append("): ")
-          .append(dics.isEmpty() ? "ninguno — importá un .ydx" : String.join(", ", dics)).append('\n');
-        sb.append("Modelos OCR (").append(mods.size()).append("): ")
-          .append(mods.isEmpty() ? "faltan modelos meikiocr" : String.join(", ", mods));
-        txtRecursos.setText(sb.toString());
-    }
+        badgeEstado.setText(activa ? "Activo" : "Inactivo");
+        badgeEstado.setTextColor(activa ? UiStyle.C_OK : UiStyle.C_MUTED);
+        badgeEstado.setBackground(st.rounded(activa ? UiStyle.C_OK_BG : UiStyle.C_ACCENT_SOFT, 0, 8));
 
-    private void abrirSelector(int reqCode) {
-        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        i.addCategory(Intent.CATEGORY_OPENABLE);
-        i.setType("*/*");
-        startActivityForResult(i, reqCode);
+        btnCaptura.setText(activa ? "Detener burbuja" : "Activar burbuja flotante");
+        btnCaptura.setBackground(st.rounded(activa ? UiStyle.C_DANGER_BG : UiStyle.C_ACCENT, 0, 10));
+        btnCaptura.setTextColor(activa ? UiStyle.C_DANGER : Color.WHITE);
+
+        badgeOverlay.setText(tieneOverlay ? "OK" : "Otorgar");
+        badgeOverlay.setTextColor(tieneOverlay ? UiStyle.C_OK : UiStyle.C_WARN);
+        badgeOverlay.setBackground(st.rounded(tieneOverlay ? UiStyle.C_OK_BG : UiStyle.C_WARN_BG, 0, 8));
+
+        badgeBateria.setText(sinAhorro ? "OK" : "Configurar");
+        badgeBateria.setTextColor(sinAhorro ? UiStyle.C_OK : UiStyle.C_WARN);
+        badgeBateria.setBackground(st.rounded(sinAhorro ? UiStyle.C_OK_BG : UiStyle.C_WARN_BG, 0, 8));
     }
 
     private void pedirPermisoOverlay() {
@@ -258,8 +314,8 @@ public class MainActivity extends Activity {
     }
 
     private void pedirPermisoCaptura() {
-        if (Build.VERSION.SDK_INT >= 33 &&
-                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTIF);
         }
         MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
@@ -286,70 +342,20 @@ public class MainActivity extends Activity {
                 svc.putExtra(CapturaService.EXTRA_RESULT_CODE, resultCode);
                 svc.putExtra(CapturaService.EXTRA_RESULT_DATA, data);
                 startForegroundService(svc);
-                txtEstado.setText("yomiocr activo. Arrastrá la burbuja «読» sobre texto japonés y tocala (o mantené apretado para escanear en vivo).");
-            } else {
-                txtEstado.setText("Permiso de captura cancelado.");
+                Toast.makeText(this, "Burbuja «読» activada", Toast.LENGTH_SHORT).show();
+                finish();
             }
-        } else if ((requestCode == REQ_IMPORT_DIC || requestCode == REQ_IMPORT_MODELO)
-                && resultCode == RESULT_OK && data != null && data.getData() != null) {
-            boolean esDic = (requestCode == REQ_IMPORT_DIC);
-            importarArchivo(data.getData(), esDic);
         }
-    }
-
-    private String nombreArchivoUri(Uri uri, String defecto) {
-        try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-            if (c != null && c.moveToFirst()) {
-                String n = c.getString(0);
-                if (n != null && !n.trim().isEmpty()) return n.trim();
-            }
-        } catch (Exception ignored) {
-        }
-        return defecto;
-    }
-
-    private void importarArchivo(Uri uri, boolean esDic) {
-        String ext = esDic ? ".ydx" : ".onnx";
-        final String nombre = new File(nombreArchivoUri(uri, esDic ? "diccionario.ydx" : "modelo.onnx")).getName();
-        if (!nombre.endsWith(ext)) {
-            Toast.makeText(this, "Elegí un archivo " + ext, Toast.LENGTH_LONG).show();
-            return;
-        }
-        File destinoDir = new File(new File(getFilesDir(), "yomiocr"), esDic ? "diccionarios" : "modelos");
-        destinoDir.mkdirs();
-        File destino = new File(destinoDir, nombre);
-        txtEstado.setText("Importando " + nombre + "...");
-
-        new Thread(() -> {
-            File tmp = new File(destinoDir, nombre + ".tmp");
-            try (InputStream in = getContentResolver().openInputStream(uri);
-                 FileOutputStream out = new FileOutputStream(tmp)) {
-                if (in == null) throw new Exception("No se pudo abrir el archivo");
-                byte[] buf = new byte[65536];
-                int n;
-                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                if (!tmp.renameTo(destino)) throw new Exception("No se pudo guardar en " + destino.getName());
-                if (esDic) NativeBridge.refreshDictionaries();
-                ui.post(() -> {
-                    txtEstado.setText("Importado: " + nombre);
-                    refrescarEstado();
-                    Toast.makeText(this, "Importado " + nombre, Toast.LENGTH_SHORT).show();
-                });
-            } catch (Exception e) {
-                tmp.delete();
-                ui.post(() -> txtEstado.setText("Error al importar: " + e.getMessage()));
-            }
-        }).start();
     }
 
     private void ejecutarPruebaAsset(int tapX, int tapY) {
         if (bmpEntrada == null) return;
-        txtEstado.setText("Buscando en (" + tapX + ", " + tapY + ")...");
+        txtPrueba.setText("Buscando en (" + tapX + ", " + tapY + ")...");
         new Thread(() -> {
             Bitmap out = Bitmap.createBitmap(bmpEntrada.getWidth(), bmpEntrada.getHeight(), Bitmap.Config.ARGB_8888);
             String res = NativeBridge.runImageTest(bmpEntrada, tapX, tapY, out);
             ui.post(() -> {
-                txtEstado.setText(res);
+                txtPrueba.setText(res);
                 imgPrueba.setImageBitmap(out);
             });
         }).start();

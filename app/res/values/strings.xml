@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">yomiocr</string>
+    <string name="sc_popup_short">Popup y OCR</string>
+    <string name="sc_popup_long">Ajustes de popup y OCR</string>
+    <string name="sc_anki_short">Anki</string>
+    <string name="sc_anki_long">Configurar AnkiConnect</string>
+    <string name="sc_dics_short">Diccionarios</string>
+    <string name="sc_dics_long">Diccionarios y modelos OCR</string>
+    <string name="sc_setup_short">Permisos y prueba</string>
+    <string name="sc_setup_long">Permisos, HyperOS y prueba OCR</string>
 </resources>

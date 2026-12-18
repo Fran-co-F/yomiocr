@@ -76,6 +76,10 @@ public class CapturaService extends Service {
         return instancia;
     }
 
+    public void mostrarBurbuja() {
+        if (bubble != null) bubble.recenter();
+    }
+
     @Override
     public IBinder onBind(Intent intent) {
         return null;

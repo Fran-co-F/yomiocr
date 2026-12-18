@@ -151,7 +151,7 @@ AND_CFLAGS = -std=gnu11 -O2 -Wall -Wextra -Wno-missing-field-initializers -Isrc 
 AND_SRC  = $(OBJS:%=src/%.c) src/android/plat_cli.c src/linux/archivos.c
 AND_APP_SRC = $(OBJS:%=src/%.c) src/android/archivos.c src/android/captura.c src/android/plat.c src/android/jni.c
 AND_JAVA = $(wildcard app/java/io/yomiocr/app/*.java)
-AND_RES  = $(wildcard app/res/values/*.xml)
+AND_RES  = $(wildcard app/res/values/*.xml app/res/xml/*.xml app/res/drawable/*.xml)
 INCLUIR_DIC ?= 0
 AND_DIC_TAG = build/android/apk/.dic-$(INCLUIR_DIC)
 

@@ -1,8 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="AppTheme" parent="android:Theme.DeviceDefault.NoActionBar">
-        <item name="android:windowBackground">#16161E</item>
-        <item name="android:statusBarColor">#16161E</item>
-        <item name="android:navigationBarColor">#16161E</item>
+        <item name="android:windowBackground">#14141B</item>
+        <item name="android:statusBarColor">#14141B</item>
+        <item name="android:navigationBarColor">#14141B</item>
+    </style>
+
+    <style name="Theme.QuickLaunch" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
     </style>
 </resources>

@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="popup_ocr"
+        android:enabled="true"
+        android:icon="@drawable/ic_sc_popup"
+        android:shortcutShortLabel="@string/sc_popup_short"
+        android:shortcutLongLabel="@string/sc_popup_long">
+        <intent
+            android:action="io.yomiocr.app.TAB_POPUP"
+            android:targetPackage="io.yomiocr.app"
+            android:targetClass="io.yomiocr.app.SettingsActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="anki"
+        android:enabled="true"
+        android:icon="@drawable/ic_sc_anki"
+        android:shortcutShortLabel="@string/sc_anki_short"
+        android:shortcutLongLabel="@string/sc_anki_long">
+        <intent
+            android:action="io.yomiocr.app.TAB_ANKI"
+            android:targetPackage="io.yomiocr.app"
+            android:targetClass="io.yomiocr.app.SettingsActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="dics"
+        android:enabled="true"
+        android:icon="@drawable/ic_sc_dics"
+        android:shortcutShortLabel="@string/sc_dics_short"
+        android:shortcutLongLabel="@string/sc_dics_long">
+        <intent
+            android:action="io.yomiocr.app.TAB_DICS"
+            android:targetPackage="io.yomiocr.app"
+            android:targetClass="io.yomiocr.app.SettingsActivity" />
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="setup"
+        android:enabled="true"
+        android:icon="@drawable/ic_sc_setup"
+        android:shortcutShortLabel="@string/sc_setup_short"
+        android:shortcutLongLabel="@string/sc_setup_long">
+        <intent
+            android:action="io.yomiocr.app.OPEN_MAIN"
+            android:targetPackage="io.yomiocr.app"
+            android:targetClass="io.yomiocr.app.MainActivity" />
+    </shortcut>
+</shortcuts>
