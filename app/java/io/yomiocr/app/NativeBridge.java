@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package io.yomiocr.app;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Bitmap;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Surface;
@@ -60,6 +64,10 @@ public final class NativeBridge {
 
     public static native String testCaptureOcr(int tapX, int tapY);
 
+    public static native String testAnki();
+
+    public static native int refreshDictionaries();
+
     /* ---------- callbacks invocados desde C por JNI ---------- */
 
     public static byte[] captureScreen(int[] meta) {
@@ -99,5 +107,30 @@ public final class NativeBridge {
         if (c != null) {
             UI.post(() -> Toast.makeText(c, "No se encontró texto japonés ahí", Toast.LENGTH_SHORT).show());
         }
+    }
+
+    public static boolean copyToClipboard(String texto) {
+        Context c = appCtx;
+        if (c == null || texto == null) return false;
+        UI.post(() -> {
+            ClipboardManager cm = (ClipboardManager) c.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("yomiocr", texto));
+            }
+        });
+        return true;
+    }
+
+    public static void openUrl(String url) {
+        Context c = appCtx;
+        if (c == null || url == null || url.isEmpty()) return;
+        UI.post(() -> {
+            try {
+                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                c.startActivity(i);
+            } catch (Exception ignored) {
+            }
+        });
     }
 }

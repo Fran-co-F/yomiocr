@@ -765,9 +765,16 @@ int plat_proceso(const char *const argv[], void (*salida)(const char *, size_t),
 }
 void plat_proceso_matar(void) {}
 void plat_lanzar(const char *const argv[]) { (void)argv; }
-void plat_abrir_url(const char *url) { (void)url; }
+void plat_abrir_url(const char *url)
+{
+    if (url && url[0]) android_jni_abrir_url(url);
+}
 
-int plat_copiar(const char *texto) { (void)texto; return -1; }
+int plat_copiar(const char *texto)
+{
+    if (!texto) return -1;
+    return android_jni_copiar(texto);
+}
 size_t plat_pegar(char *buf, size_t cap) { (void)buf; (void)cap; return 0; }
 
 int plat_https(const char *url, const char *archivo, void (*listo)(int, const char *, size_t))

@@ -3,6 +3,9 @@
  * Puente JNI entre la app Android (io.yomiocr.app.NativeBridge) y el núcleo en C.
  */
 #include "android_interno.h"
+#include "ajustes.h"
+#include "anki.h"
+#include "diccionarios.h"
 #include "plat.h"
 
 #include <android/bitmap.h>
@@ -21,6 +24,8 @@ static jmethodID g_mid_overlay_hide;
 static jmethodID g_mid_sync_capture;
 static jmethodID g_mid_restore_capture;
 static jmethodID g_mid_lookup_empty;
+static jmethodID g_mid_copy_clip;
+static jmethodID g_mid_open_url;
 
 static void limpiar_excepcion(JNIEnv *env)
 {
@@ -159,6 +164,39 @@ void android_jni_aviso_vacio(void)
     android_jni_soltar(detach);
 }
 
+int android_jni_copiar(const char *texto)
+{
+    if (!g_bridge_cls || !g_mid_copy_clip || !texto) return -1;
+    int detach = 0;
+    JNIEnv *env = android_jni_env(&detach);
+    if (!env) return -1;
+    jstring js = (*env)->NewStringUTF(env, texto);
+    if (!js) {
+        android_jni_soltar(detach);
+        return -1;
+    }
+    jboolean ok = (*env)->CallStaticBooleanMethod(env, g_bridge_cls, g_mid_copy_clip, js);
+    limpiar_excepcion(env);
+    (*env)->DeleteLocalRef(env, js);
+    android_jni_soltar(detach);
+    return ok ? 0 : -1;
+}
+
+void android_jni_abrir_url(const char *url)
+{
+    if (!g_bridge_cls || !g_mid_open_url || !url) return;
+    int detach = 0;
+    JNIEnv *env = android_jni_env(&detach);
+    if (!env) return;
+    jstring js = (*env)->NewStringUTF(env, url);
+    if (js) {
+        (*env)->CallStaticVoidMethod(env, g_bridge_cls, g_mid_open_url, js);
+        limpiar_excepcion(env);
+        (*env)->DeleteLocalRef(env, js);
+    }
+    android_jni_soltar(detach);
+}
+
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
 {
     (void)reserved;
@@ -208,6 +246,8 @@ JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_initPaths(JNIEnv *env, j
         g_mid_sync_capture = (*env)->GetStaticMethodID(env, g_bridge_cls, "syncBeforeCapture", "()V");
         g_mid_restore_capture = (*env)->GetStaticMethodID(env, g_bridge_cls, "restoreAfterCapture", "()V");
         g_mid_lookup_empty = (*env)->GetStaticMethodID(env, g_bridge_cls, "onLookupEmpty", "()V");
+        g_mid_copy_clip = (*env)->GetStaticMethodID(env, g_bridge_cls, "copyToClipboard", "(Ljava/lang/String;)Z");
+        g_mid_open_url = (*env)->GetStaticMethodID(env, g_bridge_cls, "openUrl", "(Ljava/lang/String;)V");
         limpiar_excepcion(env);
         android_captura_registrar(jni_capturar_cuadro);
     }
@@ -311,6 +351,25 @@ JNIEXPORT jstring JNICALL Java_io_yomiocr_app_NativeBridge_testCaptureOcr(JNIEnv
     char resumen[2048];
     android_probar_captura(tapX, tapY, resumen, sizeof resumen);
     return (*env)->NewStringUTF(env, resumen);
+}
+
+JNIEXPORT jstring JNICALL Java_io_yomiocr_app_NativeBridge_testAnki(JNIEnv *env, jclass cls)
+{
+    (void)cls;
+    ajustes_cargar();
+    char msg[512] = "";
+    int r = anki_probar(msg, sizeof msg);
+    if (!msg[0]) snprintf(msg, sizeof msg, r == 0 ? "AnkiConnect OK" : "No se pudo conectar con AnkiConnect");
+    return (*env)->NewStringUTF(env, msg);
+}
+
+JNIEXPORT jint JNICALL Java_io_yomiocr_app_NativeBridge_refreshDictionaries(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    DicInfo lista[MAX_DICS];
+    int n = dics_leer(lista, MAX_DICS);
+    if (n > 0) dics_guardar(lista, n);
+    return (jint)n;
 }
 
 JNIEXPORT jstring JNICALL Java_io_yomiocr_app_NativeBridge_runImageTest(JNIEnv *env, jclass cls,
