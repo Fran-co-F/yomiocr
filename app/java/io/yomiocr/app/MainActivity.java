@@ -46,6 +46,7 @@ public class MainActivity extends Activity {
     private TextView txtEstado;
     private TextView txtRecursos;
     private Button btnPermisoOverlay;
+    private Button btnBateria;
     private Button btnCaptura;
     private ImageView imgPrueba;
     private Bitmap bmpEntrada;
@@ -83,6 +84,29 @@ public class MainActivity extends Activity {
         btnPermisoOverlay = new Button(this);
         btnPermisoOverlay.setOnClickListener(v -> pedirPermisoOverlay());
         root.addView(btnPermisoOverlay);
+
+        btnBateria = new Button(this);
+        btnBateria.setOnClickListener(v -> HyperOsHelper.pedirExencionBateria(this));
+        root.addView(btnBateria);
+
+        if (HyperOsHelper.esHyperOsOMiui()) {
+            TextView txtHyper = new TextView(this);
+            txtHyper.setText("HyperOS / Xiaomi: habilitá «Ventanas emergentes en segundo plano» e «Inicio automático» para que el sistema no cierre la burbuja.");
+            txtHyper.setTextColor(Color.parseColor("#E0B870"));
+            txtHyper.setTextSize(12.5f);
+            txtHyper.setPadding(0, pad / 3, 0, pad / 4);
+            root.addView(txtHyper);
+
+            Button btnEmergentes = new Button(this);
+            btnEmergentes.setText("HyperOS: ventanas emergentes en 2.º plano");
+            btnEmergentes.setOnClickListener(v -> HyperOsHelper.abrirPermisosEmergentes(this));
+            root.addView(btnEmergentes);
+
+            Button btnAutostart = new Button(this);
+            btnAutostart.setText("HyperOS: inicio automático");
+            btnAutostart.setOnClickListener(v -> HyperOsHelper.abrirInicioAutomatico(this));
+            root.addView(btnAutostart);
+        }
 
         btnCaptura = new Button(this);
         btnCaptura.setOnClickListener(v -> {
@@ -177,11 +201,16 @@ public class MainActivity extends Activity {
 
     private void refrescarEstado() {
         boolean tieneOverlay = Settings.canDrawOverlays(this);
+        boolean sinAhorro = HyperOsHelper.ignoraOptimizacionBateria(this);
         boolean activa = CapturaService.isRunning();
         btnPermisoOverlay.setText(tieneOverlay
                 ? "Permiso «Mostrar sobre otras apps»: OK"
                 : "Otorgar permiso «Mostrar sobre otras apps»");
         btnPermisoOverlay.setEnabled(!tieneOverlay);
+        btnBateria.setText(sinAhorro
+                ? "Ahorro de batería: sin restricciones (OK)"
+                : "Excluir del ahorro de batería (recomendado)");
+        btnBateria.setEnabled(!sinAhorro);
         btnCaptura.setText(activa ? "Detener yomiocr" : "Activar yomiocr (burbuja + captura)");
         actualizarResumenRecursos();
     }

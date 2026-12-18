@@ -224,6 +224,37 @@ Probado en Wine (popup, configuración, Anki, importar diccionarios, instalador)
 Windows 10; falta más uso con juegos de verdad: si algo no anda, abrí un issue con la salida de
 `yomiocr.exe -v`.
 
+## Android
+
+La app de Android (`arm64-v8a`, Android 8+ / API 26+) usa el mismo núcleo en C compilado como
+`libyomiocr.so` junto con `src/android/` y una interfaz mínima en `app/`:
+
+- **captura:** `MediaProjection` en un servicio en primer plano (`foregroundServiceType="mediaProjection"`)
+  con `ImageReader` bajo demanda. Las apps protegidas con `FLAG_SECURE` (bancos, algunos reproductores
+  con DRM) se capturan en negro por restricción de Android.
+- **popup y resaltado:** overlays (`TYPE_APPLICATION_OVERLAY`) dibujados con EGL/GLES2 sobre
+  `SurfaceView` (`ANativeWindow`), ocultados automáticamente antes de capturar.
+- **burbuja flotante (`読`):** arrastrala sobre el texto japonés y tocala para buscar ese punto, o
+  mantenela apretada y deslizá para escanear en vivo; al soltar, el popup queda fijo (se puede
+  desplazar con el dedo, tocar botones de Anki y cerrar tocando afuera).
+- **Anki:** funciona con **AnkiConnect Android** en `http://127.0.0.1:8765`, configurable desde
+  «Ajustes y Anki».
+- **diccionarios y modelos:** los modelos de meikiocr se empaquetan en la APK (si fueron bajados con
+  `make modelos`); los de «mida + VOCR6» no se empaquetan por su licencia no comercial, pero se pueden
+  importar desde la app (al igual que cualquier diccionario `.ydx` generado con `tools/importar.py`).
+- **HyperOS / MIUI (Xiaomi/POCO/Redmi):** la app ofrece accesos directos para excluirla del ahorro de
+  batería y habilitar «ventanas emergentes en segundo plano» e «inicio automático».
+
+Para compilar la APK desde Linux:
+
+```sh
+make android-deps          # baja NDK r27d, SDK API 35, onnxruntime-android y compila dependencias en third_party/android/
+make android-apk           # genera build/android/yomiocr.apk firmada con clave de debug local
+make android-apk INCLUIR_DIC=1  # opcional: incluye también data/jitendex.ydx dentro de la APK
+```
+
+Para probar solo el núcleo por `adb shell` (`yomiocr -t imagen.ppm:x,y`), sigue disponible `make android`.
+
 ## Créditos
 
 - [**meikipop**](https://github.com/rtr46/meikipop) (rtr46, GPL-3.0): la idea, el diseño de uso y la
