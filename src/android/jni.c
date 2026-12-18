@@ -7,6 +7,7 @@
 
 #include <android/bitmap.h>
 #include <android/log.h>
+#include <android/native_window_jni.h>
 #include <jni.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +15,20 @@
 static JavaVM *g_jvm;
 static jclass g_bridge_cls;
 static jmethodID g_mid_capture;
+static jmethodID g_mid_overlay_show;
+static jmethodID g_mid_overlay_input;
+static jmethodID g_mid_overlay_hide;
+static jmethodID g_mid_sync_capture;
+static jmethodID g_mid_restore_capture;
+static jmethodID g_mid_lookup_empty;
+
+static void limpiar_excepcion(JNIEnv *env)
+{
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionDescribe(env);
+        (*env)->ExceptionClear(env);
+    }
+}
 
 static int jni_capturar_cuadro(uint8_t **rgba_out, int *w_out, int *h_out, int *stride_out)
 {
@@ -29,7 +44,7 @@ static int jni_capturar_cuadro(uint8_t **rgba_out, int *w_out, int *h_out, int *
     }
     jbyteArray arr = (jbyteArray)(*env)->CallStaticObjectMethod(env, g_bridge_cls, g_mid_capture, meta);
     if ((*env)->ExceptionCheck(env)) {
-        (*env)->ExceptionClear(env);
+        limpiar_excepcion(env);
         (*env)->DeleteLocalRef(env, meta);
         android_jni_soltar(detach);
         return -1;
@@ -67,6 +82,81 @@ static int jni_capturar_cuadro(uint8_t **rgba_out, int *w_out, int *h_out, int *
     *h_out = h;
     *stride_out = stride;
     return 0;
+}
+
+ANativeWindow *android_jni_overlay_mostrar(int id, int x, int y, int w, int h, int recibe)
+{
+    if (!g_bridge_cls || !g_mid_overlay_show) return NULL;
+    int detach = 0;
+    JNIEnv *env = android_jni_env(&detach);
+    if (!env) return NULL;
+    jobject surf = (*env)->CallStaticObjectMethod(env, g_bridge_cls, g_mid_overlay_show,
+                                                  (jint)id, (jint)x, (jint)y, (jint)w, (jint)h,
+                                                  (jboolean)(recibe != 0));
+    if ((*env)->ExceptionCheck(env)) {
+        limpiar_excepcion(env);
+        android_jni_soltar(detach);
+        return NULL;
+    }
+    ANativeWindow *anw = surf ? ANativeWindow_fromSurface(env, surf) : NULL;
+    if (surf) (*env)->DeleteLocalRef(env, surf);
+    android_jni_soltar(detach);
+    return anw;
+}
+
+void android_jni_overlay_input(int id, int recibe)
+{
+    if (!g_bridge_cls || !g_mid_overlay_input) return;
+    int detach = 0;
+    JNIEnv *env = android_jni_env(&detach);
+    if (!env) return;
+    (*env)->CallStaticVoidMethod(env, g_bridge_cls, g_mid_overlay_input, (jint)id, (jboolean)(recibe != 0));
+    limpiar_excepcion(env);
+    android_jni_soltar(detach);
+}
+
+void android_jni_overlay_ocultar(int id)
+{
+    if (!g_bridge_cls || !g_mid_overlay_hide) return;
+    int detach = 0;
+    JNIEnv *env = android_jni_env(&detach);
+    if (!env) return;
+    (*env)->CallStaticVoidMethod(env, g_bridge_cls, g_mid_overlay_hide, (jint)id);
+    limpiar_excepcion(env);
+    android_jni_soltar(detach);
+}
+
+void android_jni_sync_captura(void)
+{
+    if (!g_bridge_cls || !g_mid_sync_capture) return;
+    int detach = 0;
+    JNIEnv *env = android_jni_env(&detach);
+    if (!env) return;
+    (*env)->CallStaticVoidMethod(env, g_bridge_cls, g_mid_sync_capture);
+    limpiar_excepcion(env);
+    android_jni_soltar(detach);
+}
+
+void android_jni_restaurar_captura(void)
+{
+    if (!g_bridge_cls || !g_mid_restore_capture) return;
+    int detach = 0;
+    JNIEnv *env = android_jni_env(&detach);
+    if (!env) return;
+    (*env)->CallStaticVoidMethod(env, g_bridge_cls, g_mid_restore_capture);
+    limpiar_excepcion(env);
+    android_jni_soltar(detach);
+}
+
+void android_jni_aviso_vacio(void)
+{
+    if (!g_bridge_cls || !g_mid_lookup_empty) return;
+    int detach = 0;
+    JNIEnv *env = android_jni_env(&detach);
+    if (!env) return;
+    (*env)->CallStaticVoidMethod(env, g_bridge_cls, g_mid_lookup_empty);
+    limpiar_excepcion(env);
+    android_jni_soltar(detach);
 }
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved)
@@ -112,7 +202,13 @@ JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_initPaths(JNIEnv *env, j
     if (!g_bridge_cls) {
         g_bridge_cls = (*env)->NewGlobalRef(env, cls);
         g_mid_capture = (*env)->GetStaticMethodID(env, g_bridge_cls, "captureScreen", "([I)[B");
-        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        g_mid_overlay_show = (*env)->GetStaticMethodID(env, g_bridge_cls, "showOverlay", "(IIIIIZ)Landroid/view/Surface;");
+        g_mid_overlay_input = (*env)->GetStaticMethodID(env, g_bridge_cls, "setOverlayInput", "(IZ)V");
+        g_mid_overlay_hide = (*env)->GetStaticMethodID(env, g_bridge_cls, "hideOverlay", "(I)V");
+        g_mid_sync_capture = (*env)->GetStaticMethodID(env, g_bridge_cls, "syncBeforeCapture", "()V");
+        g_mid_restore_capture = (*env)->GetStaticMethodID(env, g_bridge_cls, "restoreAfterCapture", "()V");
+        g_mid_lookup_empty = (*env)->GetStaticMethodID(env, g_bridge_cls, "onLookupEmpty", "()V");
+        limpiar_excepcion(env);
         android_captura_registrar(jni_capturar_cuadro);
     }
     const char *f = filesDir ? (*env)->GetStringUTFChars(env, filesDir, NULL) : NULL;
@@ -122,6 +218,92 @@ JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_initPaths(JNIEnv *env, j
     if (c) (*env)->ReleaseStringUTFChars(env, cacheDir, c);
 }
 
+JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_updateDisplay(JNIEnv *env, jclass cls,
+                                                                      jint width, jint height,
+                                                                      jfloat density, jint rotation)
+{
+    (void)env; (void)cls;
+    android_pantalla_actualizar(width, height, density, rotation);
+}
+
+JNIEXPORT jboolean JNICALL Java_io_yomiocr_app_NativeBridge_startCore(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    return android_nucleo_iniciar() == 0 ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_stopCore(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    android_nucleo_detener();
+}
+
+JNIEXPORT jboolean JNICALL Java_io_yomiocr_app_NativeBridge_isCoreRunning(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    return android_nucleo_activo() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_triggerScanTap(JNIEnv *env, jclass cls, jint xDp, jint yDp)
+{
+    (void)env; (void)cls;
+    android_evento_scan_tap(xDp, yDp);
+}
+
+JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_triggerScanStart(JNIEnv *env, jclass cls, jint xDp, jint yDp)
+{
+    (void)env; (void)cls;
+    android_evento_scan_start(xDp, yDp);
+}
+
+JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_triggerScanMove(JNIEnv *env, jclass cls, jint xDp, jint yDp)
+{
+    (void)env; (void)cls;
+    android_evento_scan_move(xDp, yDp);
+}
+
+JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_triggerScanEnd(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    android_evento_scan_end();
+}
+
+JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_sendDismiss(JNIEnv *env, jclass cls)
+{
+    (void)env; (void)cls;
+    android_evento_dismiss();
+}
+
+JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_sendPointerEnter(JNIEnv *env, jclass cls, jint id, jdouble x, jdouble y)
+{
+    (void)env; (void)cls;
+    android_evento_enter(id, x, y);
+}
+
+JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_sendPointerLeave(JNIEnv *env, jclass cls, jint id)
+{
+    (void)env; (void)cls;
+    android_evento_leave(id);
+}
+
+JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_sendPointerClick(JNIEnv *env, jclass cls, jint id, jdouble x, jdouble y)
+{
+    (void)env; (void)cls;
+    android_evento_click(id, x, y);
+}
+
+JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_sendPointerAxis(JNIEnv *env, jclass cls, jint id, jdouble v)
+{
+    (void)env; (void)cls;
+    android_evento_axis(id, v);
+}
+
+JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_onSurfaceLost(JNIEnv *env, jclass cls, jint id)
+{
+    (void)env; (void)cls;
+    android_overlay_superficie_perdida(id);
+}
+
 JNIEXPORT jstring JNICALL Java_io_yomiocr_app_NativeBridge_testCaptureOcr(JNIEnv *env, jclass cls,
                                                                           jint tapX, jint tapY)
 {
@@ -129,14 +311,6 @@ JNIEXPORT jstring JNICALL Java_io_yomiocr_app_NativeBridge_testCaptureOcr(JNIEnv
     char resumen[2048];
     android_probar_captura(tapX, tapY, resumen, sizeof resumen);
     return (*env)->NewStringUTF(env, resumen);
-}
-
-JNIEXPORT void JNICALL Java_io_yomiocr_app_NativeBridge_updateDisplay(JNIEnv *env, jclass cls,
-                                                                      jint width, jint height,
-                                                                      jfloat density, jint rotation)
-{
-    (void)env; (void)cls;
-    android_pantalla_actualizar(width, height, density, rotation);
 }
 
 JNIEXPORT jstring JNICALL Java_io_yomiocr_app_NativeBridge_runImageTest(JNIEnv *env, jclass cls,
@@ -164,7 +338,6 @@ JNIEXPORT jstring JNICALL Java_io_yomiocr_app_NativeBridge_runImageTest(JNIEnv *
         return (*env)->NewStringUTF(env, "Error: lockPixels salida");
     }
 
-    /* Empaquetar si hubiera stride != w*4 */
     uint8_t *src = (uint8_t *)in_px;
     uint8_t *tmp = NULL;
     if (in_info.stride != in_info.width * 4) {

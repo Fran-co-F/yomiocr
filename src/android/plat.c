@@ -3,7 +3,8 @@
  * Implementación de plat.h para Android (app).
  * Un hilo nativo corre el bucle del núcleo (yomi_main) con poll() sobre un eventfd y timers
  * monótonos; el hilo UI de Android empuja eventos (burbuja, toques, captura, cierre) de forma no
- * bloqueante. El dibujo usa EGL/GLES2.
+ * bloqueante. Las superficies (popup y resaltado) dibujan con EGL/GLES2 sobre SurfaceView
+ * overlay (ANativeWindow -> eglCreateWindowSurface).
  */
 #define _GNU_SOURCE
 #include "android_interno.h"
@@ -21,6 +22,7 @@
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <android/log.h>
+#include <android/native_window.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -87,7 +89,7 @@ void android_log_iniciar(void)
     }
 }
 
-/* ---------- reloj y timers ---------- */
+/* ---------- reloj, timers y cola de eventos ---------- */
 
 double plat_ms(void)
 {
@@ -103,9 +105,39 @@ static struct {
     int periodo;
 } timers[MAX_TIMERS];
 
+enum {
+    EV_SCAN_TAP = 1,
+    EV_SCAN_START,
+    EV_SCAN_MOVE,
+    EV_SCAN_END,
+    EV_DISMISS,
+    EV_ENTER,
+    EV_LEAVE,
+    EV_CLICK,
+    EV_AXIS,
+};
+
+typedef struct {
+    int tipo;
+    int sup_id;
+    double x, y;
+} Evento;
+
+#define MAX_EVENTOS 64
+static Evento cola_ev[MAX_EVENTOS];
+static int ev_ini, ev_fin;
+
 static int evfd = -1;
 static pthread_mutex_t mu_estado = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t mu_egl = PTHREAD_MUTEX_INITIALIZER;
 static int pidio_salir;
+
+/* Estado del disparador (burbuja / toque) en el hilo del núcleo. */
+static int cursor_x = 180, cursor_y = 300;
+static int shift_activo;
+static int auto_soltar;
+static int tap_vio_popup;
+static int dismiss_pendiente;
 
 /* Estado de pantalla (actualizado desde Java vía JNI). */
 static struct {
@@ -131,6 +163,18 @@ static void despertar_bucle(void)
     (void)write(evfd, &uno, sizeof uno);
 }
 
+static void encolar_evento(Evento e)
+{
+    pthread_mutex_lock(&mu_estado);
+    int sig = (ev_fin + 1) % MAX_EVENTOS;
+    if (sig != ev_ini) {
+        cola_ev[ev_fin] = e;
+        ev_fin = sig;
+    }
+    pthread_mutex_unlock(&mu_estado);
+    despertar_bucle();
+}
+
 void android_evento_salir(void)
 {
     pthread_mutex_lock(&mu_estado);
@@ -138,6 +182,16 @@ void android_evento_salir(void)
     pthread_mutex_unlock(&mu_estado);
     despertar_bucle();
 }
+
+void android_evento_scan_tap(int x_dp, int y_dp) { encolar_evento((Evento){EV_SCAN_TAP, 0, x_dp, y_dp}); }
+void android_evento_scan_start(int x_dp, int y_dp) { encolar_evento((Evento){EV_SCAN_START, 0, x_dp, y_dp}); }
+void android_evento_scan_move(int x_dp, int y_dp) { encolar_evento((Evento){EV_SCAN_MOVE, 0, x_dp, y_dp}); }
+void android_evento_scan_end(void) { encolar_evento((Evento){EV_SCAN_END, 0, 0, 0}); }
+void android_evento_dismiss(void) { encolar_evento((Evento){EV_DISMISS, 0, 0, 0}); }
+void android_evento_enter(int sup_id, double x_dp, double y_dp) { encolar_evento((Evento){EV_ENTER, sup_id, x_dp, y_dp}); }
+void android_evento_leave(int sup_id) { encolar_evento((Evento){EV_LEAVE, sup_id, 0, 0}); }
+void android_evento_click(int sup_id, double x_dp, double y_dp) { encolar_evento((Evento){EV_CLICK, sup_id, x_dp, y_dp}); }
+void android_evento_axis(int sup_id, double v) { encolar_evento((Evento){EV_AXIS, sup_id, v, 0}); }
 
 void plat_timer(int id, int primera_ms, int periodo_ms)
 {
@@ -161,7 +215,10 @@ static int egl_listo;
 
 static int egl_asegurar(void)
 {
-    if (egl_listo) return 0;
+    if (egl_listo) {
+        if (eglGetCurrentContext() != ectx) eglMakeCurrent(edpy, epbuf, epbuf, ectx);
+        return 0;
+    }
     edpy = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (edpy == EGL_NO_DISPLAY) {
         LOGE("EGL: eglGetDisplay falló");
@@ -207,6 +264,226 @@ static int egl_asegurar(void)
     return 0;
 }
 
+/* ---------- superficies overlay (WindowManager SurfaceView + EGL) ---------- */
+
+#define MAX_SUPS 4
+struct SupPlat {
+    int id;
+    ANativeWindow *anw;
+    EGLSurface es;
+    int surface_perdida;
+    int visible;
+    int x, y, w, h; /* lógicos en el monitor */
+};
+
+static Sup *sups[MAX_SUPS];
+
+static int sup_slot(Sup *s)
+{
+    if (s->p) return s->p->id;
+    for (int i = 0; i < MAX_SUPS; i++)
+        if (sups[i] == s) return i;
+    for (int i = 0; i < MAX_SUPS; i++)
+        if (!sups[i]) {
+            sups[i] = s;
+            return i;
+        }
+    return -1;
+}
+
+void android_overlay_superficie_perdida(int sup_id)
+{
+    if (sup_id < 0 || sup_id >= MAX_SUPS) return;
+    pthread_mutex_lock(&mu_egl);
+    Sup *s = sups[sup_id];
+    if (s && s->p) {
+        s->p->surface_perdida = 1;
+        s->configurado = 0;
+    }
+    pthread_mutex_unlock(&mu_egl);
+}
+
+int plat_blur_compositor(void) { return 0; }
+int plat_transparencia(void) { return 1; }
+void plat_cursor_forma(int forma) { (void)forma; }
+int plat_ctrl(void) { return 0; }
+
+void sup_pintar(Sup *s)
+{
+    if (!s || !s->p) return;
+    pthread_mutex_lock(&mu_egl);
+    if (!s->configurado || s->p->es == EGL_NO_SURFACE || s->p->surface_perdida) {
+        pthread_mutex_unlock(&mu_egl);
+        return;
+    }
+    if (eglMakeCurrent(edpy, s->p->es, s->p->es, ectx)) {
+        dibujo_inicio(s->bw, s->bh);
+        s->pintar(s);
+        dibujo_fin();
+        eglSwapBuffers(edpy, s->p->es);
+        eglMakeCurrent(edpy, epbuf, epbuf, ectx);
+    }
+    pthread_mutex_unlock(&mu_egl);
+}
+
+void sup_input(Sup *s, int recibe)
+{
+    if (!s) return;
+    s->recibe = recibe;
+    if (s->p && s->p->visible) {
+        android_jni_overlay_input(s->p->id, recibe);
+    }
+}
+
+void sup_preparar(Sup *s, const Monitor *m)
+{
+    (void)s;
+    (void)m;
+}
+
+static void sup_reset_interno(Sup *s)
+{
+    void (*pintar)(Sup *) = s->pintar, (*refr)(Sup *) = s->refrescar;
+    int blur = s->blur, recibe = s->recibe;
+    memset(s, 0, sizeof *s);
+    s->pintar = pintar;
+    s->refrescar = refr;
+    s->blur = blur;
+    s->recibe = recibe;
+}
+
+void sup_popup(Sup *s, const Monitor *m, int x, int y, int w, int h)
+{
+    if (!s || !m || w <= 0 || h <= 0) return;
+    if (egl_asegurar()) return;
+
+    int bw = (int)lround(w * m->escala);
+    int bh = (int)lround(h * m->escala);
+    if (bw < 2) bw = 2;
+    if (bh < 2) bh = 2;
+    if (bw > m->w) bw = m->w;
+    if (bh > m->h) bh = m->h;
+
+    int px = (int)lround(x * m->escala);
+    int py = (int)lround(y * m->escala);
+    if (px + bw > m->w) px = m->w - bw;
+    if (py + bh > m->h) py = m->h - bh;
+    if (px < 0) px = 0;
+    if (py < 0) py = 0;
+
+    if (!s->p) {
+        int id = sup_slot(s);
+        if (id < 0) return;
+        s->p = calloc(1, sizeof *s->p);
+        if (!s->p) return;
+        s->p->id = id;
+        s->p->es = EGL_NO_SURFACE;
+    }
+
+    int cambio_tam = (bw != s->bw || bh != s->bh || m->escala != s->escala);
+    int id = s->p->id;
+
+    /* Si la superficie anterior se perdió o cambió de tamaño, soltar EGLSurface antes de actualizar. */
+    pthread_mutex_lock(&mu_egl);
+    if (s->p->es != EGL_NO_SURFACE && (cambio_tam || s->p->surface_perdida)) {
+        eglMakeCurrent(edpy, epbuf, epbuf, ectx);
+        eglDestroySurface(edpy, s->p->es);
+        s->p->es = EGL_NO_SURFACE;
+    }
+    if (s->p->anw && s->p->surface_perdida) {
+        ANativeWindow_release(s->p->anw);
+        s->p->anw = NULL;
+    }
+    pthread_mutex_unlock(&mu_egl);
+
+    ANativeWindow *anw = android_jni_overlay_mostrar(id, px, py, bw, bh, s->recibe);
+    if (!anw) {
+        LOGE("sup_popup(%d): no obtuve ANativeWindow", id);
+        return;
+    }
+
+    pthread_mutex_lock(&mu_egl);
+    if (s->p->anw != anw || s->p->es == EGL_NO_SURFACE || cambio_tam) {
+        if (s->p->es != EGL_NO_SURFACE) {
+            eglMakeCurrent(edpy, epbuf, epbuf, ectx);
+            eglDestroySurface(edpy, s->p->es);
+            s->p->es = EGL_NO_SURFACE;
+        }
+        if (s->p->anw && s->p->anw != anw) ANativeWindow_release(s->p->anw);
+        if (s->p->anw == anw) ANativeWindow_release(anw); /* ya teníamos una ref */
+        else s->p->anw = anw;
+        ANativeWindow_setBuffersGeometry(s->p->anw, bw, bh, WINDOW_FORMAT_RGBA_8888);
+        s->p->es = eglCreateWindowSurface(edpy, ecfg, s->p->anw, NULL);
+        if (s->p->es == EGL_NO_SURFACE) {
+            LOGE("sup_popup(%d): eglCreateWindowSurface falló (0x%x)", id, eglGetError());
+        } else {
+            eglMakeCurrent(edpy, s->p->es, s->p->es, ectx);
+            eglSwapInterval(edpy, 0);
+            eglMakeCurrent(edpy, epbuf, epbuf, ectx);
+        }
+        s->p->surface_perdida = 0;
+    } else {
+        ANativeWindow_release(anw);
+    }
+    s->w = w;
+    s->h = h;
+    s->bw = bw;
+    s->bh = bh;
+    s->escala = m->escala;
+    s->p->x = (int)lround(px / m->escala);
+    s->p->y = (int)lround(py / m->escala);
+    s->p->w = w;
+    s->p->h = h;
+    s->p->visible = 1;
+    s->configurado = (s->p->es != EGL_NO_SURFACE);
+    pthread_mutex_unlock(&mu_egl);
+
+    tap_vio_popup = 1;
+    if (cambio_tam && s->refrescar) s->refrescar(s);
+    else sup_pintar(s);
+}
+
+void sup_ocultar(Sup *s)
+{
+    if (!s || !s->p) return;
+    int id = s->p->id;
+    int era_recibe = s->recibe;
+    pthread_mutex_lock(&mu_egl);
+    if (s->p->es != EGL_NO_SURFACE) {
+        eglMakeCurrent(edpy, epbuf, epbuf, ectx);
+        eglDestroySurface(edpy, s->p->es);
+        s->p->es = EGL_NO_SURFACE;
+    }
+    if (s->p->anw) {
+        ANativeWindow_release(s->p->anw);
+        s->p->anw = NULL;
+    }
+    s->p->visible = 0;
+    s->p->surface_perdida = 0;
+    s->configurado = 0;
+    pthread_mutex_unlock(&mu_egl);
+
+    android_jni_overlay_ocultar(id);
+    if (era_recibe) dismiss_pendiente = 0;
+}
+
+void sup_destruir(Sup *s)
+{
+    if (!s || !s->p) return;
+    int id = s->p->id;
+    sup_ocultar(s);
+    pthread_mutex_lock(&mu_egl);
+    if (id >= 0 && id < MAX_SUPS && sups[id] == s) sups[id] = NULL;
+    free(s->p);
+    sup_reset_interno(s);
+    pthread_mutex_unlock(&mu_egl);
+}
+
+void sup_ventana(Sup *s, const char *titulo, int w, int h)
+{
+    (void)s; (void)titulo; (void)w; (void)h;
+}
+
 /* ---------- ciclo de vida y bucle de plat.h ---------- */
 
 static const PlatEntrada *entrada_cb;
@@ -216,14 +493,34 @@ int plat_iniciar(const PlatEntrada *e)
     entrada_cb = e;
     pthread_mutex_lock(&mu_estado);
     pidio_salir = 0;
+    ev_ini = ev_fin = 0;
     pthread_mutex_unlock(&mu_estado);
+    shift_activo = 0;
+    auto_soltar = 0;
+    tap_vio_popup = 0;
+    dismiss_pendiente = 0;
+    memset(timers, 0, sizeof timers);
     if (evfd < 0) evfd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     if (evfd < 0) return -1;
     return egl_asegurar();
 }
 
+static Sup *sup_de_id(int id)
+{
+    if (id < 0 || id >= MAX_SUPS) return NULL;
+    return sups[id];
+}
+
 int plat_esperar(int max_ms)
 {
+    /* Tras un toque único (EV_SCAN_TAP), soltar enseguida para fijar el popup (estado = FIJO). */
+    if (auto_soltar) {
+        auto_soltar = 0;
+        shift_activo = 0;
+        if (!tap_vio_popup) android_jni_aviso_vacio();
+        return 0;
+    }
+
     double ahora = plat_ms();
     int espera = max_ms;
     for (int i = 0; i < MAX_TIMERS; i++) {
@@ -241,6 +538,7 @@ int plat_esperar(int max_ms)
         uint64_t v;
         while (read(evfd, &v, sizeof v) > 0) {}
     }
+
     int mask = 0;
     ahora = plat_ms();
     for (int i = 0; i < MAX_TIMERS; i++) {
@@ -253,6 +551,80 @@ int plat_esperar(int max_ms)
             timers[i].activo = 0;
         }
     }
+
+    /* Vaciar cola de eventos de la UI de Android. */
+    for (;;) {
+        Evento ev;
+        pthread_mutex_lock(&mu_estado);
+        int hay = (ev_ini != ev_fin);
+        if (hay) {
+            ev = cola_ev[ev_ini];
+            ev_ini = (ev_ini + 1) % MAX_EVENTOS;
+        }
+        pthread_mutex_unlock(&mu_estado);
+        if (!hay) break;
+
+        switch (ev.tipo) {
+        case EV_SCAN_TAP:
+            cursor_x = (int)lround(ev.x);
+            cursor_y = (int)lround(ev.y);
+            shift_activo = 1;
+            auto_soltar = 1;
+            tap_vio_popup = 0;
+            dismiss_pendiente = 0;
+            break;
+        case EV_SCAN_START:
+            cursor_x = (int)lround(ev.x);
+            cursor_y = (int)lround(ev.y);
+            shift_activo = 1;
+            auto_soltar = 0;
+            tap_vio_popup = 0;
+            dismiss_pendiente = 0;
+            break;
+        case EV_SCAN_MOVE:
+            cursor_x = (int)lround(ev.x);
+            cursor_y = (int)lround(ev.y);
+            mask |= 1 << 0; /* T_SEGUIR inmediato */
+            break;
+        case EV_SCAN_END:
+            shift_activo = 0;
+            auto_soltar = 0;
+            break;
+        case EV_DISMISS:
+            dismiss_pendiente = 1;
+            mask |= 1 << 0; /* dispara lejos_del_popup en ocrpop.c */
+            break;
+        case EV_ENTER: {
+            Sup *s = sup_de_id(ev.sup_id);
+            if (s && entrada_cb && entrada_cb->enter) entrada_cb->enter(s, ev.x, ev.y);
+            break;
+        }
+        case EV_LEAVE: {
+            Sup *s = sup_de_id(ev.sup_id);
+            if (s && entrada_cb && entrada_cb->leave) entrada_cb->leave(s);
+            break;
+        }
+        case EV_CLICK: {
+            Sup *s = sup_de_id(ev.sup_id);
+            if (s && entrada_cb) {
+                if (entrada_cb->motion) entrada_cb->motion(s, ev.x, ev.y);
+                if (entrada_cb->button) {
+                    entrada_cb->button(s, BOTON_IZQ, 1);
+                    entrada_cb->button(s, BOTON_IZQ, 0);
+                }
+            }
+            break;
+        }
+        case EV_AXIS: {
+            Sup *s = sup_de_id(ev.sup_id);
+            if (s && entrada_cb && entrada_cb->axis) entrada_cb->axis(s, ev.x);
+            break;
+        }
+        default:
+            break;
+        }
+    }
+
     pthread_mutex_lock(&mu_estado);
     if (pidio_salir) mask |= PLAT_SALIR;
     pthread_mutex_unlock(&mu_estado);
@@ -260,37 +632,91 @@ int plat_esperar(int max_ms)
 }
 
 void plat_vaciar(void) {}
-void plat_sincronizar(void) {}
+void plat_sincronizar(void) { android_jni_sync_captura(); }
 void plat_explicar_error(void) {}
 
-/* ---------- superficies (stubs mínimos en paso 1; overlay real en paso 3) ---------- */
+/* ---------- hilo del núcleo (yomi_main) ---------- */
 
-struct SupPlat {
-    int id;
-};
+static pthread_mutex_t mu_hilo = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t hilo_nucleo;
+static int nucleo_corriendo;
 
-int plat_blur_compositor(void) { return 0; }
-int plat_transparencia(void) { return 1; }
-void plat_cursor_forma(int forma) { (void)forma; }
-int plat_ctrl(void) { return 0; }
-
-void sup_popup(Sup *s, const Monitor *m, int x, int y, int w, int h)
+static void *correr_nucleo(void *arg)
 {
-    (void)s; (void)m; (void)x; (void)y; (void)w; (void)h;
+    (void)arg;
+    char a0[] = "yomiocr";
+    char a1[] = "-v";
+    char *argv[] = {a0, a1, NULL};
+    LOGI("iniciando núcleo yomi_main");
+    int r = yomi_main(2, argv);
+    LOGI("núcleo yomi_main terminó (código %d)", r);
+    pthread_mutex_lock(&mu_hilo);
+    nucleo_corriendo = 0;
+    pthread_mutex_unlock(&mu_hilo);
+    return NULL;
 }
-void sup_preparar(Sup *s, const Monitor *m) { (void)s; (void)m; }
-void sup_ocultar(Sup *s) { (void)s; }
-void sup_ventana(Sup *s, const char *titulo, int w, int h) { (void)s; (void)titulo; (void)w; (void)h; }
-void sup_destruir(Sup *s) { (void)s; }
-void sup_pintar(Sup *s) { (void)s; }
-void sup_input(Sup *s, int recibe) { if (s) s->recibe = recibe; }
+
+int android_nucleo_iniciar(void)
+{
+    pthread_mutex_lock(&mu_hilo);
+    if (nucleo_corriendo) {
+        pthread_mutex_unlock(&mu_hilo);
+        return 0;
+    }
+    nucleo_corriendo = 1;
+    if (pthread_create(&hilo_nucleo, NULL, correr_nucleo, NULL) != 0) {
+        nucleo_corriendo = 0;
+        pthread_mutex_unlock(&mu_hilo);
+        return -1;
+    }
+    pthread_mutex_unlock(&mu_hilo);
+    return 0;
+}
+
+void android_nucleo_detener(void)
+{
+    pthread_mutex_lock(&mu_hilo);
+    int estaba = nucleo_corriendo;
+    pthread_t th = hilo_nucleo;
+    pthread_mutex_unlock(&mu_hilo);
+    if (!estaba) return;
+    android_evento_salir();
+    pthread_join(th, NULL);
+}
+
+int android_nucleo_activo(void)
+{
+    pthread_mutex_lock(&mu_hilo);
+    int r = nucleo_corriendo;
+    pthread_mutex_unlock(&mu_hilo);
+    return r;
+}
 
 /* ---------- pantalla y disparador ---------- */
 
 int plat_cursor(int *x, int *y)
 {
-    (void)x; (void)y;
-    return -1;
+    if (!x || !y) return -1;
+    if (!shift_activo) {
+        if (dismiss_pendiente) {
+            *x = -10000;
+            *y = -10000;
+            return 0;
+        }
+        /* Mientras el popup está fijo y no hubo toque afuera, mantener el cursor dentro para que
+         * lejos_del_popup() de ocrpop.c no lo cierre solo. */
+        for (int i = 0; i < MAX_SUPS; i++) {
+            Sup *s = sups[i];
+            if (s && s->p && s->p->visible && s->recibe) {
+                *x = s->p->x + s->p->w / 2;
+                *y = s->p->y + s->p->h / 2;
+                return 0;
+            }
+        }
+    }
+    *x = cursor_x;
+    *y = cursor_y;
+    return 0;
 }
 
 int plat_monitor_en(int x, int y, Monitor *m)
@@ -312,7 +738,7 @@ int plat_monitor_en(int x, int y, Monitor *m)
 
 void plat_tecla_buscar(int cual) { (void)cual; }
 int plat_shift_iniciar(int verbose) { (void)verbose; return 0; }
-int plat_shift(void) { return 0; }
+int plat_shift(void) { return shift_activo; }
 
 /* ---------- bandeja, procesos, selector, portapapeles, https ---------- */
 
@@ -380,7 +806,7 @@ int plat_fuente(const char *patron, char *ruta, size_t cap, int *indice)
     return -1;
 }
 
-/* ---------- prueba autocontenida sobre una imagen (paso 1) ---------- */
+/* ---------- prueba autocontenida sobre una imagen (pasos 1 y 2) ---------- */
 
 static void mezclar_px(uint8_t *dst, uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 {
@@ -419,37 +845,48 @@ static void dibujar_relleno(uint8_t *rgba, int w, int h, int x0, int y0, int x1,
             mezclar_px(rgba + ((size_t)y * (size_t)w + (size_t)x) * 4, r, g, b, a);
 }
 
-/* Dibuja una tarjeta de popup en un PBuffer EGL (usando el renderizador real de texto.c) y la
- * compone en la parte inferior de out_rgba. */
 static void renderizar_tarjeta_egl(uint8_t *out_rgba, int out_w, int out_h,
                                    const char *titulo, const char *lectura, const char *glosa)
 {
-    if (egl_asegurar()) return;
+    pthread_mutex_lock(&mu_egl);
+    if (egl_asegurar()) {
+        pthread_mutex_unlock(&mu_egl);
+        return;
+    }
     static Fuente *f_prueba;
     if (!f_prueba) f_prueba = fuente_abrir("Noto Sans CJK JP");
-    if (!f_prueba) return;
+    if (!f_prueba) {
+        pthread_mutex_unlock(&mu_egl);
+        return;
+    }
 
     int tw = out_w - 24;
     if (tw < 200) tw = out_w;
     if (tw > 720) tw = 720;
     int th = 220;
     if (th > out_h / 2) th = out_h / 2;
-    if (tw < 64 || th < 64) return;
+    if (tw < 64 || th < 64) {
+        pthread_mutex_unlock(&mu_egl);
+        return;
+    }
 
     const EGLint pattr[] = {EGL_WIDTH, tw, EGL_HEIGHT, th, EGL_NONE};
     EGLSurface pb = eglCreatePbufferSurface(edpy, ecfg, pattr);
-    if (pb == EGL_NO_SURFACE) return;
+    if (pb == EGL_NO_SURFACE) {
+        pthread_mutex_unlock(&mu_egl);
+        return;
+    }
     if (!eglMakeCurrent(edpy, pb, pb, ectx)) {
         eglDestroySurface(edpy, pb);
+        pthread_mutex_unlock(&mu_egl);
         return;
     }
 
     Glifos gs = {0};
     float y = 16.f;
     float aw = 0;
-    if (titulo && titulo[0]) {
+    if (titulo && titulo[0])
         y += componer(f_prueba, &gs, titulo, (int)strlen(titulo), 34, 0xE3E3E8FFu, 18.f, y, (float)(tw - 36), 0, &aw);
-    }
     if (lectura && lectura[0]) {
         y += 4.f;
         y += componer(f_prueba, &gs, lectura, (int)strlen(lectura), 22, 0x9BB7E8FFu, 18.f, y, (float)(tw - 36), 0, &aw);
@@ -473,11 +910,9 @@ static void renderizar_tarjeta_egl(uint8_t *out_rgba, int out_w, int out_h,
         int oy = out_h - th - 12;
         if (oy < 0) oy = 0;
         for (int fy = 0; fy < th && oy + fy < out_h; fy++) {
-            /* OpenGL lee de abajo hacia arriba */
             const uint8_t *src = buf + (size_t)(th - 1 - fy) * (size_t)tw * 4;
             uint8_t *dst = out_rgba + ((size_t)(oy + fy) * (size_t)out_w + (size_t)ox) * 4;
             for (int fx = 0; fx < tw && ox + fx < out_w; fx++, src += 4, dst += 4) {
-                /* src viene premultiplicado desde texto.c */
                 int ia = 255 - src[3];
                 dst[0] = (uint8_t)(src[0] + (dst[0] * ia) / 255);
                 dst[1] = (uint8_t)(src[1] + (dst[1] * ia) / 255);
@@ -490,6 +925,7 @@ static void renderizar_tarjeta_egl(uint8_t *out_rgba, int out_w, int out_h,
     free(gs.g);
     eglMakeCurrent(edpy, epbuf, epbuf, ectx);
     eglDestroySurface(edpy, pb);
+    pthread_mutex_unlock(&mu_egl);
 }
 
 int android_probar_imagen(const uint8_t *rgba, int w, int h, int px, int py,
@@ -501,8 +937,6 @@ int android_probar_imagen(const uint8_t *rgba, int w, int h, int px, int py,
         snprintf(resumen, cap, "imagen de prueba vacía");
         return -1;
     }
-
-    /* Copiar imagen base al destino (mismo tamaño o recortado). */
     if (out_rgba && out_w > 0 && out_h > 0) {
         memset(out_rgba, 0x18, (size_t)out_w * (size_t)out_h * 4);
         int cw = w < out_w ? w : out_w;
@@ -579,7 +1013,6 @@ int android_probar_imagen(const uint8_t *rgba, int w, int h, int px, int py,
         texto[k] = 0;
     }
 
-    /* Diccionario + deconjugador */
     Dic dics[MAX_DICS];
     int ndics = 0;
     DicInfo dinfo[MAX_DICS];
@@ -606,7 +1039,6 @@ int android_probar_imagen(const uint8_t *rgba, int w, int h, int px, int py,
             Entrada en = dic_entrada(&dics[res[0].dic], res[0].entrada);
             snprintf(termino, sizeof termino, "%s", en.termino);
             snprintf(lectura, sizeof lectura, "%s", en.lectura);
-            /* Primeras 2 líneas de la glosa */
             size_t g = 0;
             int saltos = 0;
             for (const char *p = en.glosa; *p && g + 1 < sizeof glosa; p++) {
@@ -620,7 +1052,6 @@ int android_probar_imagen(const uint8_t *rgba, int w, int h, int px, int py,
             }
             glosa[g] = 0;
 
-            /* Resaltar palabra encontrada */
             Linea *l = &lineas[sel_l];
             int fin_b = offs[sel_c] + res[0].largo;
             int jc = sel_c;

@@ -30,6 +30,7 @@ public final class AssetsCopier {
         AssetManager am = ctx.getAssets();
         copyAssetIfExists(am, "deconjugator.json", new File(base, "deconjugator.json"));
         copyAssetIfExists(am, "jitendex.ydx", new File(base, "jitendex.ydx"));
+        ensureDefaultConfig(new File(base, "config.ini"));
 
         String[] lista = am.list("modelos");
         if (lista != null) {
@@ -62,5 +63,25 @@ public final class AssetsCopier {
             throw new IOException("No se pudo mover " + dest.getName());
         }
         Log.i(TAG, "asset copiado: " + assetPath + " -> " + dest.getAbsolutePath());
+    }
+
+    /** Escribe valores iniciales adaptados a pantalla táctil de teléfono si no hay config.ini. */
+    private static void ensureDefaultConfig(File cfg) throws IOException {
+        if (cfg.exists() && cfg.length() > 0) return;
+        String def = "# yomiocr Android\n"
+                + "ancho = 340\n"
+                + "alto_max = 420\n"
+                + "tam_titulo = 20\n"
+                + "tam_texto = 14\n"
+                + "zona = pantalla\n"
+                + "cerrar_seg = 0\n"
+                + "hilos_ocr = 4\n"
+                + "resaltar = 1\n"
+                + "blur = 1\n"
+                + "opacidad = 96\n"
+                + "actualizar = no\n";
+        try (FileOutputStream out = new FileOutputStream(cfg)) {
+            out.write(def.getBytes("UTF-8"));
+        }
     }
 }

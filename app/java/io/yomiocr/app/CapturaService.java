@@ -319,6 +319,9 @@ public class CapturaService extends Service {
 
     private void detenerTodo() {
         detenerProyeccion();
+        if (NativeBridge.isCoreRunning()) NativeBridge.stopCore();
+        OverlayManager om = OverlayManager.getInstance();
+        if (om != null) om.hideAll();
         if (instancia == this) instancia = null;
         notificarCambioEstado();
     }

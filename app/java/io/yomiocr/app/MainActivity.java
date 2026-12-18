@@ -11,10 +11,12 @@ import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.media.projection.MediaProjectionManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -30,11 +32,13 @@ import java.io.InputStream;
 public class MainActivity extends Activity {
     private static final int REQ_MEDIA_PROJECTION = 1001;
     private static final int REQ_NOTIF = 1002;
+    private static final int REQ_OVERLAY = 1003;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private TextView txtEstado;
+    private Button btnPermisoOverlay;
     private Button btnCaptura;
-    private Button btnProbarCaptura;
+    private Button btnProbarOverlay;
     private ImageView imgPrueba;
     private Bitmap bmpEntrada;
 
@@ -43,6 +47,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
 
         DisplayMetrics dm = getResources().getDisplayMetrics();
+        NativeBridge.attachContext(this);
         NativeBridge.initPaths(getFilesDir().getAbsolutePath(), getCacheDir().getAbsolutePath());
         NativeBridge.updateDisplay(dm.widthPixels, dm.heightPixels, dm.density, 0);
 
@@ -67,9 +72,14 @@ public class MainActivity extends Activity {
         txtEstado.setPadding(0, pad / 2, 0, pad);
         root.addView(txtEstado);
 
+        btnPermisoOverlay = new Button(this);
+        btnPermisoOverlay.setOnClickListener(v -> pedirPermisoOverlay());
+        root.addView(btnPermisoOverlay);
+
         btnCaptura = new Button(this);
         btnCaptura.setOnClickListener(v -> {
             if (CapturaService.isRunning()) {
+                NativeBridge.stopCore();
                 Intent stop = new Intent(this, CapturaService.class);
                 stop.setAction(CapturaService.ACTION_STOP);
                 startService(stop);
@@ -79,10 +89,10 @@ public class MainActivity extends Activity {
         });
         root.addView(btnCaptura);
 
-        btnProbarCaptura = new Button(this);
-        btnProbarCaptura.setText("Capturar pantalla y probar OCR (en 3 s)");
-        btnProbarCaptura.setOnClickListener(v -> probarCapturaDiferida());
-        root.addView(btnProbarCaptura);
+        btnProbarOverlay = new Button(this);
+        btnProbarOverlay.setText("Probar popup EGL sobre pantalla (en 3 s)");
+        btnProbarOverlay.setOnClickListener(v -> probarPopupOverlay());
+        root.addView(btnProbarOverlay);
 
         Button btnProbarAsset = new Button(this);
         btnProbarAsset.setText("Probar OCR sobre imagen de prueba");
@@ -121,7 +131,7 @@ public class MainActivity extends Activity {
                 }
                 ui.post(() -> {
                     if (bmpEntrada != null) imgPrueba.setImageBitmap(bmpEntrada);
-                    txtEstado.setText("Listo. Activá la captura de pantalla o tocá la imagen de prueba.");
+                    txtEstado.setText("Listo. Habilitá el permiso de overlay e iniciá la captura.");
                 });
             } catch (Exception e) {
                 ui.post(() -> txtEstado.setText("Error al inicializar: " + e.getMessage()));
@@ -136,9 +146,20 @@ public class MainActivity extends Activity {
     }
 
     private void refrescarBotones() {
+        boolean tieneOverlay = Settings.canDrawOverlays(this);
         boolean activa = CapturaService.isRunning();
-        btnCaptura.setText(activa ? "Detener captura de pantalla" : "Iniciar captura (MediaProjection)");
-        btnProbarCaptura.setEnabled(activa);
+        btnPermisoOverlay.setText(tieneOverlay
+                ? "Permiso «Mostrar sobre otras apps»: OK"
+                : "Otorgar permiso «Mostrar sobre otras apps»");
+        btnPermisoOverlay.setEnabled(!tieneOverlay);
+        btnCaptura.setText(activa ? "Detener yomiocr" : "Iniciar captura y núcleo");
+        btnProbarOverlay.setEnabled(activa && tieneOverlay);
+    }
+
+    private void pedirPermisoOverlay() {
+        Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:" + getPackageName()));
+        startActivityForResult(i, REQ_OVERLAY);
     }
 
     private void pedirPermisoCaptura() {
@@ -155,34 +176,31 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_MEDIA_PROJECTION) {
+        if (requestCode == REQ_OVERLAY) {
+            refrescarBotones();
+        } else if (requestCode == REQ_MEDIA_PROJECTION) {
             if (resultCode == RESULT_OK && data != null) {
                 Intent svc = new Intent(this, CapturaService.class);
                 svc.setAction(CapturaService.ACTION_START);
                 svc.putExtra(CapturaService.EXTRA_RESULT_CODE, resultCode);
                 svc.putExtra(CapturaService.EXTRA_RESULT_DATA, data);
                 startForegroundService(svc);
-                txtEstado.setText("Captura iniciada. Podés cambiar de app o probar OCR en pantalla.");
+                NativeBridge.startCore();
+                txtEstado.setText("Núcleo y captura activos. Tocá «Probar popup EGL» o cambiá a una app con texto japonés.");
             } else {
                 txtEstado.setText("Permiso de captura cancelado.");
             }
         }
     }
 
-    private void probarCapturaDiferida() {
-        if (!CapturaService.isRunning()) {
-            Toast.makeText(this, "Primero iniciá la captura", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        txtEstado.setText("Capturando pantalla en 3 segundos...");
-        Toast.makeText(this, "Capturando en 3 s...", Toast.LENGTH_SHORT).show();
-        ui.postDelayed(() -> new Thread(() -> {
-            String res = NativeBridge.testCaptureOcr(-1, -1);
-            ui.post(() -> {
-                txtEstado.setText(res);
-                Toast.makeText(this, res.length() > 140 ? res.substring(0, 140) + "…" : res, Toast.LENGTH_LONG).show();
-            });
-        }).start(), 3000);
+    private void probarPopupOverlay() {
+        if (!CapturaService.isRunning() || !Settings.canDrawOverlays(this)) return;
+        if (!NativeBridge.isCoreRunning()) NativeBridge.startCore();
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int cx = (int) (dm.widthPixels / dm.density / 2f);
+        int cy = (int) (dm.heightPixels / dm.density / 2f);
+        Toast.makeText(this, "Buscando en el centro de la pantalla en 3 s...", Toast.LENGTH_SHORT).show();
+        ui.postDelayed(() -> NativeBridge.triggerScanTap(cx, cy), 3000);
     }
 
     private void ejecutarPruebaAsset(int tapX, int tapY) {

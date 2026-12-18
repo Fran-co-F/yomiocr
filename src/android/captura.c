@@ -45,7 +45,9 @@ static int pedir_cuadro(void)
     if (!fn_capturar) return -1;
     uint8_t *rgba = NULL;
     int w = 0, h = 0, stride = 0;
-    if (fn_capturar(&rgba, &w, &h, &stride) || !rgba || w <= 0 || h <= 0 || stride < w * 4) {
+    int r = fn_capturar(&rgba, &w, &h, &stride);
+    android_jni_restaurar_captura();
+    if (r || !rgba || w <= 0 || h <= 0 || stride < w * 4) {
         free(rgba);
         return -1;
     }
