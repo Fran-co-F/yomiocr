@@ -7,6 +7,7 @@
 #include "plat.h"
 #include "utf8.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h> /* antes de jpeglib.h, que usa FILE */
 #include <jpeglib.h>
@@ -422,8 +423,8 @@ int anki_probar(char *msg, size_t cap)
         return -1;
     }
     char faltan[256] = "";
-    const char *conf[] = {aj.c_palabra, aj.c_lectura, aj.c_significado, aj.c_oracion, aj.c_imagen, aj.c_audio};
-    for (int i = 0; i < 6; i++)
+    const char *conf[] = {aj.c_palabra, aj.c_lectura, aj.c_significado, aj.c_oracion, aj.c_imagen, aj.c_audio, aj.c_audio_palabra};
+    for (int i = 0; i < 7; i++)
         if (conf[i][0] && !resolver(campos, conf[i])) {
             size_t l = strlen(faltan);
             snprintf(faltan + l, sizeof faltan - l, "%s%s", l ? ", " : "", conf[i]);
@@ -637,6 +638,45 @@ static void poner(json_object *campos_nota, json_object *campos, const char *con
     }
 }
 
+/* {term} y {reading} de una URL de audio de Yomitan, con el texto en UTF-8 escapado (%XX) */
+static void armar_url(const char *plantilla, const char *termino, const char *lectura, char *o, size_t cap)
+{
+    size_t j = 0;
+    for (const char *p = plantilla; *p && j + 4 < cap;) {
+        const char *v = !strncmp(p, "{term}", 6) ? termino : !strncmp(p, "{reading}", 9) ? lectura : NULL;
+        if (!v) { o[j++] = *p++; continue; }
+        p += v == termino ? 6 : 9;
+        for (const unsigned char *c = (const unsigned char *)v; *c && j + 4 < cap; c++) {
+            if (isalnum(*c) || strchr("-._~", *c)) o[j++] = (char)*c;
+            else j += (size_t)snprintf(o + j, cap - j, "%%%02X", *c);
+        }
+    }
+    o[j] = 0;
+}
+
+/* El audio de la palabra sola, como el botón de Yomitan: AnkiConnect lo baja de aj.url_audio y lo
+ * guarda entre los medios. JapanesePod101 devuelve, si no tiene la palabra, siempre el mismo MP3 de «no
+ * disponible» (52288 bytes): con skipHash AnkiConnect no lo guarda. 1 y "[sound:…]" en son si hay. */
+static int audio_palabra(const char *termino, const char *lectura, char *son, size_t cap)
+{
+    char url[1024], err[300] = "";
+    armar_url(aj.url_audio, termino, lectura, url, sizeof url);
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    char nombre[96];
+    snprintf(nombre, sizeof nombre, "yomipop_w_%lld.mp3", (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+    json_object *p = json_object_new_object();
+    json_object_object_add(p, "filename", json_object_new_string(nombre));
+    json_object_object_add(p, "url", json_object_new_string(url));
+    json_object_object_add(p, "skipHash", json_object_new_string("7e2c2f954ef6051373ba916f000168dc"));
+    json_object *r = invocar("storeMediaFile", p, err, sizeof err);
+    int hay = r && json_object_is_type(r, json_type_string);
+    if (hay) snprintf(son, cap, "[sound:%s]", json_object_get_string(r));
+    else fprintf(stderr, "Anki: sin audio de la palabra %s%s%s\n", termino, err[0] ? ": " : "", err);
+    json_object_put(r);
+    return hay;
+}
+
 long long anki_agregar(const NotaAnki *n, char *err, size_t cap)
 {
     json_object *campos = campos_modelo(err, cap);
@@ -648,8 +688,8 @@ long long anki_agregar(const NotaAnki *n, char *err, size_t cap)
     poner(fields, campos, aj.c_significado, n->significado_html, faltan, sizeof faltan);
     if (n->oracion_html && n->oracion_html[0]) poner(fields, campos, aj.c_oracion, n->oracion_html, faltan, sizeof faltan);
     /* Validar el campo de imagen antes de subir medios, para no dejar .jpg huérfanos en Anki. */
-    const char *medios[] = {aj.c_imagen, n->audio && n->audio[0] ? aj.c_audio : ""};
-    for (int i = 0; i < 2; i++)
+    const char *medios[] = {aj.c_imagen, n->audio && n->audio[0] ? aj.c_audio : "", aj.url_audio[0] ? aj.c_audio_palabra : ""};
+    for (int i = 0; i < 3; i++)
         if (medios[i][0] && !resolver(campos, medios[i])) {
             size_t l = strlen(faltan);
             snprintf(faltan + l, sizeof faltan - l, "%s%s", l ? ", " : "", medios[i]);
@@ -676,6 +716,11 @@ long long anki_agregar(const NotaAnki *n, char *err, size_t cap)
         if (anki_subir_archivo(n->audio, nombre, err, cap)) goto mal;
         snprintf(son, sizeof son, "[sound:%s]", nombre);
         poner(fields, campos, aj.c_audio, son, faltan, sizeof faltan);
+    }
+    if (aj.c_audio_palabra[0] && aj.url_audio[0]) { /* si no hay o falla, la nota va igual, sin él */
+        char son[128];
+        if (audio_palabra(n->termino, n->lectura && n->lectura[0] ? n->lectura : n->termino, son, sizeof son))
+            poner(fields, campos, aj.c_audio_palabra, son, faltan, sizeof faltan);
     }
     /* como meikipop: Anki rechaza la nota "vacía" si el primer campo no tiene nada */
     json_object *primero;

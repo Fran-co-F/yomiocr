@@ -28,6 +28,7 @@ Ajustes aj = {
     .color_fondo = "#1c1c25", .color_texto = "#e3e3e8", .color_acento = "#8a8ab8",
     .anki = 0, .anki_url = "http://127.0.0.1:8765", .mazo = "Default", .modelo = "Basic",
     .c_palabra = "Front", .c_significado = "Back", .modo_imagen = "paragraph", .etiquetas = "yomiocr", .fuente = "auto",
+    .url_audio = "https://assets.languagepod101.com/dictionary/japanese/audiomp3.php?kanji={term}&kana={reading}",
     .duplicados = 0, .alcance_mazo = 1,
 };
 
@@ -110,7 +111,9 @@ static const Fila filas[] = {
     {"campo_oracion", "Campo: oración", "", LISTA, 1, S(c_oracion), .lista = L_CAMPOS, .vacio_ok = 1},
     {"campo_imagen", "Campo: imagen", "", LISTA, 1, S(c_imagen), .lista = L_CAMPOS, .vacio_ok = 1},
     {"imagen", "Imagen de", "", OPCION, 1, S(modo_imagen), .valores = modos, .nombres = modos_n},
-    {"campo_audio", "Campo: voz", "", LISTA, 1, S(c_audio), .lista = L_CAMPOS, .vacio_ok = 1},
+    {"campo_audio", "Campo: voz del juego", "", LISTA, 1, S(c_audio), .lista = L_CAMPOS, .vacio_ok = 1},
+    {"campo_audio_palabra", "Campo: audio de la palabra", "", LISTA, 1, S(c_audio_palabra), .lista = L_CAMPOS, .vacio_ok = 1},
+    {"audio_palabra", "Audio de la palabra de", "", TEXTO, 1, S(url_audio)},
     {"fuente", "Línea, voz y captura del juego", "", OPCION, 1, S(fuente), .valores = fuentes, .nombres = fuentes_n},
     {"etiquetas", "Etiquetas", "", TEXTO, 1, S(etiquetas)},
     {"duplicados", "Permitir repetidas", "", SINO, 1, &aj.duplicados},
@@ -263,7 +266,7 @@ int ajustes_guardar(void)
 #define W (W_FILAS + W_PREV)
 #define FILA_ALTO 34
 #define Y_FILAS 100
-#define NFILAS_PESTANA 17 /* Popup: 17 con tema propio (14 sin); OCR: 5; Anki: 16 */
+#define NFILAS_PESTANA 18 /* Popup: 17 con tema propio (14 sin); OCR: 5; Anki: 18 */
 #define ALTO (Y_FILAS + NFILAS_PESTANA * FILA_ALTO + 96)
 #define X_CTRL (W_FILAS - 20 - 260) /* donde empiezan los controles */
 #define W_CTRL 260

@@ -31,6 +31,8 @@ typedef struct {
     char anki_url[128], anki_clave[128], mazo[128], modelo[128]; /* anki_clave: apiKey de AnkiConnect (opcional) */
     char c_palabra[64], c_lectura[64], c_significado[64], c_oracion[64], c_imagen[64];
     char c_audio[64];         /* la voz de la línea, si la da una fuente de juego (juego.h) */
+    char c_audio_palabra[64]; /* el audio de la palabra sola (como Yomitan), bajado de url_audio */
+    char url_audio[256];      /* con {term} y {reading}, como las fuentes de audio de Yomitan; "" = no */
     char fuente[16];          /* fuentes de juego: auto (todas), no, o el id de una (ccrt) */
     char modo_imagen[16];     /* paragraph, fullscreen, both (los mismos valores que meikipop) */
     char etiquetas[128];

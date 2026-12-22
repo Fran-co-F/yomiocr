@@ -110,7 +110,9 @@ hl.layer_rule({ match = { namespace = "^yomipop$" }, no_anim = true })
   carpeta `.img` al lado) y la lista en `~/.config/yomiocr/diccionarios.ini`. Los de kanji y de
   acento todavía no sirven.
 - **Anki**: URL, clave (apiKey), mazo, tipo de nota, campos, imagen (la línea, la pantalla o las dos),
-  etiquetas y repetidas, desde la pestaña *Anki*. Si existe `~/.config/meikipop/config.ini`, la
+  etiquetas y repetidas, desde la pestaña *Anki*. «Campo: audio de la palabra» agrega la pronunciación de
+  la palabra, como el botón de audio de Yomitan: por defecto de JapanesePod101 (la misma URL que Yomitan,
+  con `{term}` y `{reading}`; se puede poner otra). AnkiConnect la baja; si no hay, la nota va sin ella. Si existe `~/.config/meikipop/config.ini`, la
   primera vez se importa su sección `[Anki]`. La oración que va a Anki se corta antes de los bloques
   de texto latino (romaji o traducciones pegadas al japonés). Los errores aparecen arriba del popup.
 - **Juegos que hablan con yomiocr** (*fuentes de juego*, pestaña *Anki*): si el juego está abierto y la
