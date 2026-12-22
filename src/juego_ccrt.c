@@ -13,7 +13,6 @@
 #include <string.h>
 
 #define PUERTO 6677
-#define TOPE_MS 1500 /* ccrt contesta en el cuadro siguiente; si está colgado o pausado, no esperamos más */
 
 /* Manda el pedido y espera la respuesta de ese tipo (o error). Lo que no es (líneas nuevas que llegan
  * en el medio, el saludo) se descarta. Devuelve el objeto (liberar con json_object_put) o NULL. */
@@ -53,16 +52,19 @@ static void copiar(char *d, size_t cap, json_object *o, const char *clave)
     snprintf(d, cap, "%s", json_object_object_get_ex(o, clave, &v) ? json_object_get_string(v) : "");
 }
 
-static int pedir_ccrt(JuegoDatos *d, int audio, int imagen, char *err, size_t cap)
+static int pedir_ccrt(JuegoDatos *d, int audio, int imagen, int tope_ms, char *err, size_t cap)
 {
     static Ws w; /* el búfer es grande: no en la pila */
-    if (ws_abrir(&w, "127.0.0.1", PUERTO, "/ccrt", TOPE_MS)) {
+    if (ws_abrir(&w, "127.0.0.1", PUERTO, "/ccrt", tope_ms)) { /* ccrt contesta en el cuadro siguiente */
         snprintf(err, cap, "ccrt no está abierto");
         return -1;
     }
     int r = -1;
     json_object *l = pedir(&w, "{\"pedir\":\"linea\"}", "linea", err, cap);
-    if (!l) goto fin;
+    if (!l) {
+        if (!strcmp(err, "ccrt no pudo: linea")) r = 0; /* abierto, pero todavía no mostró ninguna (título, menú) */
+        goto fin;
+    }
     copiar(d->texto, sizeof d->texto, l, "texto");
     copiar(d->hablante, sizeof d->hablante, l, "hablante");
     json_object *v;

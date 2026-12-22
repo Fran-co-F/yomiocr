@@ -15,7 +15,7 @@ static const FuenteJuego *const fuentes[] = {
     NULL,
 };
 
-const FuenteJuego *juego_pedir(JuegoDatos *d, int audio, int imagen)
+const FuenteJuego *juego_pedir(JuegoDatos *d, int audio, int imagen, int tope_ms)
 {
     if (!strcmp(aj.fuente, "no")) return NULL;
     for (int i = 0; fuentes[i]; i++) {
@@ -23,8 +23,27 @@ const FuenteJuego *juego_pedir(JuegoDatos *d, int audio, int imagen)
         if (strcmp(aj.fuente, "auto") && strcmp(aj.fuente, f->id)) continue;
         memset(d, 0, sizeof *d);
         char err[256] = "";
-        if (!f->pedir(d, audio, imagen, err, sizeof err) && d->texto[0]) return f;
+        if (!f->pedir(d, audio, imagen, tope_ms, err, sizeof err) && d->texto[0]) return f;
         if (err[0] && (strcmp(aj.fuente, "auto") || getenv("YOMI_DEBUG_JUEGO"))) fprintf(stderr, "fuente %s: %s\n", f->id, err);
     }
     return NULL;
+}
+
+int juego_estado(char *msg, size_t cap)
+{
+    static JuegoDatos d;
+    size_t k = 0;
+    int abiertos = 0;
+    msg[0] = 0;
+    for (int i = 0; fuentes[i] && k < cap; i++) {
+        const FuenteJuego *f = fuentes[i];
+        char err[256] = "";
+        memset(&d, 0, sizeof d);
+        int ok = !f->pedir(&d, 0, 0, 500, err, sizeof err);
+        abiertos += ok;
+        int w = snprintf(msg + k, cap - k, "%s%s: %s", k ? " · " : "", f->id,
+                         ok ? (d.texto[0] ? "abierto, con una línea" : "abierto, sin línea todavía") : "cerrado");
+        if (w > 0) k += (size_t)w;
+    }
+    return abiertos;
 }

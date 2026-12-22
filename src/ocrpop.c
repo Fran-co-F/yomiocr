@@ -87,6 +87,7 @@ static char ruta_det[PATH_MAX], ruta_rec[PATH_MAX], ruta_vrec[PATH_MAX]; /* ruta
 static int anki_on;
 static char anki_msg[512];   /* último mensaje de Anki: se muestra arriba del popup */
 static int anki_msg_info;    /* 1: es un aviso ("ya la tenés"), no un error */
+static char juego_msg[256];  /* fuente de juego (juego.h): de dónde va a salir la nota; arriba del popup fijo */
 
 enum { INACTIVO, ESCANEANDO, FIJO } estado;
 
@@ -542,11 +543,16 @@ static int componer_una_vez(float *sobra)
         y += componer(fuente, &glifos, t, (int)strlen(t), pl, C_AVISO, pad, y, w, 0, NULL);
         return (int)(y / E) + (int)POP_PIE_EXTRA + 6;
     }
-    if (estado == FIJO && anki_on && anki_msg[0]) { /* el error de Anki, arriba y a la vista */
+    if (estado == FIJO && anki_on && (anki_msg[0] || juego_msg[0])) { /* el error de Anki, arriba y a la vista */
         char t[600];
-        snprintf(t, sizeof t, "Anki: %s", anki_msg);
-        y += componer(fuente, &glifos, t, (int)strlen(t), pl, anki_msg_info ? C_INFO : C_AVISO, pad, y, w, 0, NULL) +
-             POP_AVISO_GAP * E;
+        if (juego_msg[0])
+            y += componer(fuente, &glifos, juego_msg, (int)strlen(juego_msg), pl, C_INFO, pad, y, w, 0, NULL) +
+                 (anki_msg[0] ? 0 : POP_AVISO_GAP * E);
+        if (anki_msg[0]) {
+            snprintf(t, sizeof t, "Anki: %s", anki_msg);
+            y += componer(fuente, &glifos, t, (int)strlen(t), pl, anki_msg_info ? C_INFO : C_AVISO, pad, y, w, 0, NULL) +
+                 POP_AVISO_GAP * E;
+        }
         recorte_y = y - POP_AVISO_GAP * E / 2;
     } else {
         recorte_y = POP_MARCO * E;
@@ -1124,6 +1130,7 @@ static void seguir_mouse(int cx, int cy)
     desp = 0;
     memset(anki_estado, 0, sizeof anki_estado);
     anki_msg[0] = 0;
+    juego_msg[0] = 0;
     /* primero la marca: si se tocaran, el popup queda arriba */
     if (ngrupos) marcar(li, ci, res[grupos[0].m[0]].largo, sumado);
     else ocultar_marca();
@@ -1255,6 +1262,25 @@ static void copiar_oracion(void)
     if (!plat_copiar(t) && cfg.verbose) fprintf(stderr, "portapapeles: %s\n", t);
 }
 
+/* ¿La nota va a salir del juego? Se pregunta al fijar el popup (solo la línea, tope corto) para
+ * avisarlo arriba: lo mismo que va a comprobar agregar_a_anki, con la palabra de la primera entrada. */
+static void avisar_juego(void)
+{
+    juego_msg[0] = 0;
+    if (!strcmp(aj.fuente, "no") || !ngrupos) return;
+    static JuegoDatos d;
+    const FuenteJuego *f = juego_pedir(&d, 0, 0, 300);
+    if (!f) return; /* ningún juego abierto: no hace falta decir nada */
+    int ini = offs[hit_car], fin = ini + res[grupos[0].m[0]].largo;
+    char sup[512];
+    snprintf(sup, sizeof sup, "%.*s", fin - ini, texto_linea + ini);
+    if (strstr(d.texto, sup))
+        snprintf(juego_msg, sizeof juego_msg, "%s: oración%s%s del juego", f->id, aj.c_audio[0] ? ", voz" : "",
+                 aj.c_imagen[0] && strcmp(aj.modo_imagen, "paragraph") ? " y captura" : "");
+    else
+        snprintf(juego_msg, sizeof juego_msg, "%s: la palabra no está en su línea, va el OCR", f->id);
+}
+
 /* Al soltar la tecla: el popup queda fijo y se le pregunta a Anki cuáles de las palabras ya tenés
  * (mientras está apretada no: ahí el popup cambia con cada carácter). */
 static void fijar(void)
@@ -1262,6 +1288,7 @@ static void fijar(void)
     estado = FIJO;
     encima = -1;
     anki_msg[0] = 0;
+    juego_msg[0] = 0;
     anki_msg_info = 0;
     /* Mostrar el borde fijo y los botones de inmediato, sin esperar a que AnkiConnect conteste. Hasta
      * que conteste, todas cuentan como nuevas (no el estado que dejó el popup anterior); al tocar
@@ -1300,6 +1327,7 @@ static void fijar(void)
             snprintf(anki_msg, sizeof anki_msg, "ya tenés %s", ya);
             anki_msg_info = 1;
         }
+        avisar_juego();
         mostrar(NULL);
     }
 }
@@ -1489,7 +1517,7 @@ static void agregar_a_anki(int g)
     char sup[512];
     snprintf(sup, sizeof sup, "%.*s", fin - ini, texto_linea + ini);
     int quiere_img = aj.c_imagen[0] && strcmp(aj.modo_imagen, "paragraph");
-    const FuenteJuego *f = juego_pedir(&fd, aj.c_audio[0] != 0, quiere_img);
+    const FuenteJuego *f = juego_pedir(&fd, aj.c_audio[0] != 0, quiere_img, 1500);
     const char *en_juego = f ? strstr(fd.texto, sup) : NULL;
     if (f && !en_juego) {
         fprintf(stderr, "Anki: «%s» no está en la línea de %s: uso el OCR\n", sup, f->id);

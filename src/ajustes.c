@@ -17,6 +17,7 @@
 #include "dic.h"
 #include "diccionarios.h"
 #include "plat.h"
+#include "juego.h"
 #include "popup_ui.h"
 #include "tema.h"
 #include "texto.h"
@@ -291,6 +292,7 @@ static int nbtn, encima = -1, pestana, editando = -1;
 static double px_, py_;
 static char estado_anki[600];
 static int anki_bien = -1;
+static char estado_juegos[300]; /* qué fuentes de juego (juego.h) responden, al tocar «Probar Anki» */
 
 /* Opciones que trae Anki (mazos, tipos de nota, campos del tipo elegido). */
 #define MAX_OPC 128
@@ -809,6 +811,12 @@ static void componer_ventana(void)
         const char *m = estado_anki[0] ? estado_anki
                                        : "Abrí Anki y tocá «Conectar» para elegir mazo, tipo de nota y campos de listas.";
         texto(m, 13, anki_bien < 0 ? C_TENUE : anki_bien ? C_OK : C_MAL, 232, y + 2, W_FILAS - 252);
+        char jt[400];
+        if (!strcmp(aj.fuente, "no"))
+            snprintf(jt, sizeof jt, "Juegos: apagado (la nota sale toda del OCR)");
+        else
+            snprintf(jt, sizeof jt, "Juegos: %s", estado_juegos[0] ? estado_juegos : "tocá «Probar Anki» para ver cuáles están abiertos");
+        texto(jt, 13, C_TENUE, 20, y + 38, W_FILAS - 40);
     }
     if (pestana != P_DICS) { /* en Diccionarios, lugar para mensajes largos (errores del importador) */
         char pie[600];
@@ -1021,7 +1029,10 @@ static void p_button(Sup *s, uint32_t b, int apretado)
     if (bt->tipo != B_DIC_BORRAR) borrar_pend = -1;
     switch (bt->tipo) {
     case B_PESTANA: pestana = bt->fila; break;
-    case B_PROBAR: cargar_listas(); break;
+    case B_PROBAR:
+        cargar_listas();
+        juego_estado(estado_juegos, sizeof estado_juegos);
+        break;
     case B_DIC_ACT:
         dl[bt->fila].activo = !dl[bt->fila].activo;
         guardar_dics();

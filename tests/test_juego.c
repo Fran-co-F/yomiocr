@@ -13,7 +13,10 @@ int main(int argc, char **argv)
 {
     if (argc > 1) snprintf(aj.fuente, sizeof aj.fuente, "%s", argv[1]);
     static JuegoDatos d;
-    const FuenteJuego *f = juego_pedir(&d, 1, 1);
+    char est[512];
+    juego_estado(est, sizeof est);
+    printf("estado: %s\n", est);
+    const FuenteJuego *f = juego_pedir(&d, 1, 1, 1500);
     if (!f) {
         printf("ninguna fuente respondió\n");
         return 1;
