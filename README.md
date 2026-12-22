@@ -114,9 +114,10 @@ hl.layer_rule({ match = { namespace = "^yomipop$" }, no_anim = true })
   primera vez se importa su sección `[Anki]`. La oración que va a Anki se corta antes de los bloques
   de texto latino (romaji o traducciones pegadas al japonés). Los errores aparecen arriba del popup.
 - **Juegos que hablan con yomiocr** (*fuentes de juego*, pestaña *Anki*): si el juego está abierto y la
-  palabra está en la línea que muestra, la oración sale exacta del juego (sin OCR), la imagen es una
-  captura limpia del juego y la voz de la línea va al «Campo: voz» (`[sound:…]`). Si la palabra no está
-  en esa línea, se usa el OCR como siempre. Hoy: [ccrt](https://github.com/Fran-co-F/ccrt) (CROSS†CHANNEL).
+  palabra está en una línea que mostró (en pantalla o en su historial, así que se puede minar desde el
+  backlog), la oración sale exacta del juego (sin OCR), la imagen es una captura limpia de ese momento y
+  la voz de la línea va al «Campo: voz» (`[sound:…]`). Si la palabra no está, se usa el OCR como siempre;
+  arriba del popup fijo dice de dónde va a salir la nota. Hoy: [ccrt](https://github.com/Fran-co-F/ccrt) (CROSS†CHANNEL).
   Cada motor es un módulo chico; cómo sumar otro: [docs/fuentes.md](docs/fuentes.md).
 - **Colores**: «yomiocr», «propio» (fondo, texto y acento) o «del sistema»: con noctalia 5,
   `make install` agrega la plantilla de usuario `~/.config/noctalia/yomiocr.toml`; noctalia escribe

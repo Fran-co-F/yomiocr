@@ -1262,23 +1262,41 @@ static void copiar_oracion(void)
     if (!plat_copiar(t) && cfg.verbose) fprintf(stderr, "portapapeles: %s\n", t);
 }
 
-/* ¿La nota va a salir del juego? Se pregunta al fijar el popup (solo la línea, tope corto) para
- * avisarlo arriba: lo mismo que va a comprobar agregar_a_anki, con la palabra de la primera entrada. */
+/* El pedido para las fuentes de juego (juego.h): la palabra que encontró el OCR (la de la entrada g) y
+ * lo que leyó a los costados en ese renglón, para que el juego elija la línea (también del historial). */
+static void pedido_juego(int g, JuegoPedido *q, char *sup, char *antes, char *despues, size_t cap)
+{
+    int ini = offs[hit_car], fin = ini + res[grupos[g].m[0]].largo, largo = (int)strlen(texto_linea);
+    int a = ini - (int)cap + 1 < 0 ? 0 : ini - (int)cap + 1, b = fin + (int)cap - 1 > largo ? largo : fin + (int)cap - 1;
+    while (a < ini && (texto_linea[a] & 0xc0) == 0x80) a++;  /* no empezar a mitad de un carácter */
+    while (b > fin && (texto_linea[b] & 0xc0) == 0x80) b--;
+    snprintf(sup, cap, "%.*s", fin - ini, texto_linea + ini);
+    snprintf(antes, cap, "%.*s", ini - a, texto_linea + a);
+    snprintf(despues, cap, "%.*s", b - fin, texto_linea + fin);
+    *q = (JuegoPedido){.antes = antes, .texto = sup, .despues = despues};
+}
+
+/* ¿La nota va a salir del juego? Se pregunta al fijar el popup (sin archivos, tope corto) para avisarlo
+ * arriba: lo mismo que va a buscar agregar_a_anki, con la palabra de la primera entrada. */
 static void avisar_juego(void)
 {
     juego_msg[0] = 0;
     if (!strcmp(aj.fuente, "no") || !ngrupos) return;
     static JuegoDatos d;
-    const FuenteJuego *f = juego_pedir(&d, 0, 0, 300);
-    if (!f) return; /* ningún juego abierto: no hace falta decir nada */
-    int ini = offs[hit_car], fin = ini + res[grupos[0].m[0]].largo;
-    char sup[512];
-    snprintf(sup, sizeof sup, "%.*s", fin - ini, texto_linea + ini);
-    if (strstr(d.texto, sup))
+    char sup[512], antes[512], despues[512];
+    JuegoPedido q;
+    pedido_juego(0, &q, sup, antes, despues, sizeof sup);
+    q.tope_ms = 300;
+    const FuenteJuego *f = juego_pedir(&d, &q);
+    if (f && d.atras > 0)
+        snprintf(juego_msg, sizeof juego_msg, "%s: oración%s del historial (%d %s atrás)", f->id, aj.c_audio[0] ? " y voz" : "",
+                 d.atras, d.atras == 1 ? "página" : "páginas");
+    else if (f)
         snprintf(juego_msg, sizeof juego_msg, "%s: oración%s%s del juego", f->id, aj.c_audio[0] ? ", voz" : "",
                  aj.c_imagen[0] && strcmp(aj.modo_imagen, "paragraph") ? " y captura" : "");
-    else
-        snprintf(juego_msg, sizeof juego_msg, "%s: la palabra no está en su línea, va el OCR", f->id);
+    else if (d.abierto[0])
+        snprintf(juego_msg, sizeof juego_msg, "%s: la palabra no está en el juego, va el OCR", d.abierto);
+    /* ningún juego abierto: no hace falta decir nada */
 }
 
 /* Al soltar la tecla: el popup queda fijo y se le pregunta a Anki cuáles de las palabras ya tenés
@@ -1510,19 +1528,28 @@ static void agregar_a_anki(int g)
      * (subtítulos en romaji/traducción que el OCR pega al japonés). */
     char antes[4096], medio[512], despues[4096], oracion[9000];
     int ini = offs[hit_car], fin = ini + res[i].largo, desde, hasta;
-    /* Fuente de juego (juego.h): si hay un juego que habla con yomiocr y la palabra está en la línea
-     * que muestra, la oración sale de ahí (exacta, sin OCR) y vienen su voz y una captura limpia. Si la
-     * palabra no está (el mouse estaba sobre otra cosa), se usa el OCR como siempre. */
+    /* Fuente de juego (juego.h): si hay un juego que habla con yomiocr y la palabra está en una línea que
+     * mostró (en pantalla o en su historial), la oración sale de ahí (exacta, sin OCR) y vienen su voz y
+     * la captura de ese momento. Si no está (el mouse estaba sobre otra cosa), se usa el OCR. */
     static JuegoDatos fd;
-    char sup[512];
-    snprintf(sup, sizeof sup, "%.*s", fin - ini, texto_linea + ini);
-    int quiere_img = aj.c_imagen[0] && strcmp(aj.modo_imagen, "paragraph");
-    const FuenteJuego *f = juego_pedir(&fd, aj.c_audio[0] != 0, quiere_img, 1500);
-    const char *en_juego = f ? strstr(fd.texto, sup) : NULL;
-    if (f && !en_juego) {
-        fprintf(stderr, "Anki: «%s» no está en la línea de %s: uso el OCR\n", sup, f->id);
-        f = NULL;
+    char sup[512], c_antes[512], c_despues[512];
+    JuegoPedido q;
+    pedido_juego(g, &q, sup, c_antes, c_despues, sizeof sup);
+    q.audio = aj.c_audio[0] != 0;
+    q.imagen = aj.c_imagen[0] && strcmp(aj.modo_imagen, "paragraph");
+    q.tope_ms = 1500;
+    const FuenteJuego *f = juego_pedir(&fd, &q);
+    /* la aparición de la palabra con más contexto igual al del OCR (puede estar más de una vez) */
+    const char *en_juego = NULL;
+    size_t la = strlen(c_antes), mejor = 0;
+    for (const char *o = f ? strstr(fd.texto, sup) : NULL; o; o = strstr(o + 1, sup)) {
+        size_t n = 0, m = 0;
+        while (n < la && o - n > fd.texto && o[-1 - (long)n] == c_antes[la - 1 - n]) n++;
+        while (c_despues[m] && o[strlen(sup) + m] == c_despues[m]) m++;
+        if (!en_juego || n + m > mejor) { en_juego = o; mejor = n + m; }
     }
+    if (f && !en_juego) f = NULL; /* no debería pasar: la fuente la buscó */
+    if (!f && fd.abierto[0]) fprintf(stderr, "Anki: «%s» no está en %s: uso el OCR\n", sup, fd.abierto);
     if (f) {
         size_t a = (size_t)(en_juego - fd.texto), b = a + strlen(sup);
         html_escapar(fd.texto, a, antes, sizeof antes);
@@ -1571,7 +1598,8 @@ static void agregar_a_anki(int g)
     if (id > 0) {
         anki_estado[g] = A_AGREGADA;
         anki_msg[0] = 0;
-        fprintf(stderr, "Anki: agregada %s (nota %lld)%s%s\n", en.termino, id, f ? ", línea de " : "", f ? f->id : "");
+        fprintf(stderr, "Anki: agregada %s (nota %lld)%s%s%s\n", en.termino, id, f ? ", línea de " : "", f ? f->id : "",
+                f && fd.atras ? " (historial)" : "");
     } else {
         anki_estado[g] = A_ERROR;
         snprintf(anki_msg, sizeof anki_msg, "%s", err[0] ? err : "falló sin motivo (avisame)");
