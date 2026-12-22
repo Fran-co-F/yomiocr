@@ -30,7 +30,8 @@ PROTOS  = wlr-layer-shell-unstable-v1 wlr-screencopy-unstable-v1 ext-background-
 PROTO_H = $(PROTOS:%=build/%-client-protocol.h)
 PROTO_O = $(PROTOS:%=build/%-protocol.o)
 # Portable (src/) y lo de Linux (src/linux/: Wayland, Hyprland, evdev, D-Bus). Ver src/plat.h.
-OBJS    = ocrpop ajustes tema anki ocr ocr_mida imagen texto dic deconj buscar diccionarios actualizar sha256
+OBJS    = ocrpop ajustes tema anki ocr ocr_mida imagen texto dic deconj buscar diccionarios actualizar sha256 \
+          juego juego_ccrt ws
 PLAT    = plat archivos fuentes wl captura hypr tecla tray portal
 
 all: yomiocr
@@ -337,4 +338,11 @@ test: | build/linux
 	  $(shell pkg-config --cflags --libs json-c) -ljpeg -lm -o build/test_core
 	./build/test_core
 
-.PHONY: android android-lib android-apk android-sdk android-deps win win-deps win-instalador all clean install uninstall modelos modelos-mida gpu diccionario test
+# las fuentes de juego (src/juego*.c) contra el juego abierto: ccrt con el texthooker prendido
+test-juego: | build/linux
+	$(CC) -std=gnu11 -O1 -g -Wall -Wextra -Wno-missing-field-initializers -fsanitize=address,undefined \
+	  -Isrc tests/test_juego.c src/juego.c src/juego_ccrt.c src/ws.c src/linux/archivos.c \
+	  $(shell pkg-config --cflags --libs json-c) -o build/test_juego
+	./build/test_juego
+
+.PHONY: android android-lib android-apk android-sdk android-deps win win-deps win-instalador all clean install uninstall modelos modelos-mida gpu diccionario test test-juego

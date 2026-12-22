@@ -15,6 +15,7 @@ typedef struct {
     const char *oracion_html;     /* con la palabra en <b> */
     const Imagen *captura;        /* pantalla completa (o NULL) */
     const Imagen *parrafo;        /* recorte de la línea (o NULL) */
+    const char *audio;            /* archivo con la voz de la línea (o NULL), va a aj.c_audio */
 } NotaAnki;
 
 /* 1 si ya hay una nota cuyo campo de palabra es el término o su lectura (hiragana o katakana, sin

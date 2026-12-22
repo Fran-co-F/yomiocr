@@ -30,6 +30,8 @@ typedef struct {
     int anki;
     char anki_url[128], anki_clave[128], mazo[128], modelo[128]; /* anki_clave: apiKey de AnkiConnect (opcional) */
     char c_palabra[64], c_lectura[64], c_significado[64], c_oracion[64], c_imagen[64];
+    char c_audio[64];         /* la voz de la línea, si la da una fuente de juego (juego.h) */
+    char fuente[16];          /* fuentes de juego: auto (todas), no, o el id de una (ccrt) */
     char modo_imagen[16];     /* paragraph, fullscreen, both (los mismos valores que meikipop) */
     char etiquetas[128];
     int duplicados;           /* permitir notas repetidas */

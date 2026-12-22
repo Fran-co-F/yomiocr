@@ -422,8 +422,8 @@ int anki_probar(char *msg, size_t cap)
         return -1;
     }
     char faltan[256] = "";
-    const char *conf[] = {aj.c_palabra, aj.c_lectura, aj.c_significado, aj.c_oracion, aj.c_imagen};
-    for (int i = 0; i < 5; i++)
+    const char *conf[] = {aj.c_palabra, aj.c_lectura, aj.c_significado, aj.c_oracion, aj.c_imagen, aj.c_audio};
+    for (int i = 0; i < 6; i++)
         if (conf[i][0] && !resolver(campos, conf[i])) {
             size_t l = strlen(faltan);
             snprintf(faltan + l, sizeof faltan - l, "%s%s", l ? ", " : "", conf[i]);
@@ -648,10 +648,12 @@ long long anki_agregar(const NotaAnki *n, char *err, size_t cap)
     poner(fields, campos, aj.c_significado, n->significado_html, faltan, sizeof faltan);
     if (n->oracion_html && n->oracion_html[0]) poner(fields, campos, aj.c_oracion, n->oracion_html, faltan, sizeof faltan);
     /* Validar el campo de imagen antes de subir medios, para no dejar .jpg huérfanos en Anki. */
-    if (aj.c_imagen[0] && !resolver(campos, aj.c_imagen)) {
-        size_t l = strlen(faltan);
-        snprintf(faltan + l, sizeof faltan - l, "%s%s", l ? ", " : "", aj.c_imagen);
-    }
+    const char *medios[] = {aj.c_imagen, n->audio && n->audio[0] ? aj.c_audio : ""};
+    for (int i = 0; i < 2; i++)
+        if (medios[i][0] && !resolver(campos, medios[i])) {
+            size_t l = strlen(faltan);
+            snprintf(faltan + l, sizeof faltan - l, "%s%s", l ? ", " : "", medios[i]);
+        }
     if (faltan[0]) {
         snprintf(err, cap, "el tipo de nota '%s' no tiene los campos: %s", aj.modelo, faltan);
         goto mal;
@@ -663,6 +665,17 @@ long long anki_agregar(const NotaAnki *n, char *err, size_t cap)
         if (par && n->parrafo && guardar_imagen(n->parrafo, 'p', 1280, html, sizeof html, err, cap)) goto mal;
         if (comp && n->captura && guardar_imagen(n->captura, 's', 1920, html, sizeof html, err, cap)) goto mal;
         if (html[0]) poner(fields, campos, aj.c_imagen, html, faltan, sizeof faltan);
+    }
+    if (aj.c_audio[0] && n->audio && n->audio[0]) {
+        const char *ext = strrchr(n->audio, '.');
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        char nombre[96], son[128];
+        snprintf(nombre, sizeof nombre, "yomipop_v_%lld%.8s", (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000,
+                 ext ? ext : ".wav");
+        if (anki_subir_archivo(n->audio, nombre, err, cap)) goto mal;
+        snprintf(son, sizeof son, "[sound:%s]", nombre);
+        poner(fields, campos, aj.c_audio, son, faltan, sizeof faltan);
     }
     /* como meikipop: Anki rechaza la nota "vacía" si el primer campo no tiene nada */
     json_object *primero;

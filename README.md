@@ -113,6 +113,11 @@ hl.layer_rule({ match = { namespace = "^yomipop$" }, no_anim = true })
   etiquetas y repetidas, desde la pestaña *Anki*. Si existe `~/.config/meikipop/config.ini`, la
   primera vez se importa su sección `[Anki]`. La oración que va a Anki se corta antes de los bloques
   de texto latino (romaji o traducciones pegadas al japonés). Los errores aparecen arriba del popup.
+- **Juegos que hablan con yomiocr** (*fuentes de juego*, pestaña *Anki*): si el juego está abierto y la
+  palabra está en la línea que muestra, la oración sale exacta del juego (sin OCR), la imagen es una
+  captura limpia del juego y la voz de la línea va al «Campo: voz» (`[sound:…]`). Si la palabra no está
+  en esa línea, se usa el OCR como siempre. Hoy: [ccrt](https://github.com/Fran-co-F/ccrt) (CROSS†CHANNEL).
+  Cada motor es un módulo chico; cómo sumar otro: [docs/fuentes.md](docs/fuentes.md).
 - **Colores**: «yomiocr», «propio» (fondo, texto y acento) o «del sistema»: con noctalia 5,
   `make install` agrega la plantilla de usuario `~/.config/noctalia/yomiocr.toml`; noctalia escribe
   la paleta en `~/.config/yomiocr/noctalia.ini` con cada cambio de tema y yomiocr la toma sola.
@@ -169,6 +174,7 @@ Hyprland), EGL + GLES2 con texto propio (HarfBuzz + FreeType en un atlas), y la 
 | `src/ajustes.c` | `config.ini` y la ventana de configuración con vista previa |
 | `src/linux/wl.c` | Wayland + EGL: superficies, escala fraccional, puntero, teclado, blur del compositor |
 | `src/anki.c` | cliente HTTP mínimo para AnkiConnect, JSON, JPEG, búsqueda de repetidas en un solo pedido |
+| `src/juego.c`, `src/juego_*.c`, `src/ws.c` | fuentes de juego: línea, voz y captura que da el juego (un módulo por motor; cliente WebSocket mínimo) |
 | `src/texto.c` | HarfBuzz, corte de líneas, atlas FreeType, shaders de texto y rectángulos (SDF) |
 | `src/linux/tray.c` | bandeja del sistema por `sd-bus` |
 | `src/ocr.c` | onnxruntime: preproceso, detección, reconocimiento horizontal y vertical (puerto de meikiocr) |

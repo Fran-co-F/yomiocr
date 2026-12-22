@@ -34,6 +34,7 @@
 #include "anki.h"
 #include "buscar.h"
 #include "diccionarios.h"
+#include "juego.h"
 #include "ocr.h"
 #include "plat.h"
 #include "popup_ui.h"
@@ -1479,13 +1480,33 @@ static void agregar_a_anki(int g)
     }
     /* Oración: la línea con la parte encontrada en negrita, sin la basura latina de los costados
      * (subtítulos en romaji/traducción que el OCR pega al japonés). */
-    char antes[1024], medio[512], despues[1024], oracion[3000];
+    char antes[4096], medio[512], despues[4096], oracion[9000];
     int ini = offs[hit_car], fin = ini + res[i].largo, desde, hasta;
-    recortar_oracion(ini, fin, &desde, &hasta);
-    if (hasta < fin) hasta = fin; /* la palabra siguió en el renglón de abajo (ver seguir_mouse) */
-    html_escapar(texto_linea + desde, (size_t)(ini - desde), antes, sizeof antes);
-    html_escapar(texto_linea + ini, (size_t)(fin - ini), medio, sizeof medio);
-    html_escapar(texto_linea + fin, (size_t)(hasta - fin), despues, sizeof despues);
+    /* Fuente de juego (juego.h): si hay un juego que habla con yomiocr y la palabra está en la línea
+     * que muestra, la oración sale de ahí (exacta, sin OCR) y vienen su voz y una captura limpia. Si la
+     * palabra no está (el mouse estaba sobre otra cosa), se usa el OCR como siempre. */
+    static JuegoDatos fd;
+    char sup[512];
+    snprintf(sup, sizeof sup, "%.*s", fin - ini, texto_linea + ini);
+    int quiere_img = aj.c_imagen[0] && strcmp(aj.modo_imagen, "paragraph");
+    const FuenteJuego *f = juego_pedir(&fd, aj.c_audio[0] != 0, quiere_img);
+    const char *en_juego = f ? strstr(fd.texto, sup) : NULL;
+    if (f && !en_juego) {
+        fprintf(stderr, "Anki: «%s» no está en la línea de %s: uso el OCR\n", sup, f->id);
+        f = NULL;
+    }
+    if (f) {
+        size_t a = (size_t)(en_juego - fd.texto), b = a + strlen(sup);
+        html_escapar(fd.texto, a, antes, sizeof antes);
+        html_escapar(sup, strlen(sup), medio, sizeof medio);
+        html_escapar(fd.texto + b, strlen(fd.texto + b), despues, sizeof despues);
+    } else {
+        recortar_oracion(ini, fin, &desde, &hasta);
+        if (hasta < fin) hasta = fin; /* la palabra siguió en el renglón de abajo (ver seguir_mouse) */
+        html_escapar(texto_linea + desde, (size_t)(ini - desde), antes, sizeof antes);
+        html_escapar(texto_linea + ini, (size_t)(fin - ini), medio, sizeof medio);
+        html_escapar(texto_linea + fin, (size_t)(hasta - fin), despues, sizeof despues);
+    }
     snprintf(oracion, sizeof oracion, "%s<b>%s</b>%s", antes, medio, despues);
     /* Imagen del párrafo: recorte de la línea con algo de aire. */
     Linea *l = &lineas[hit_linea];
@@ -1501,16 +1522,28 @@ static void agregar_a_anki(int g)
                 memcpy(par.rgb + (size_t)(y - y0) * (size_t)par.w * 3,
                        captura.rgb + ((size_t)y * (size_t)captura.w + (size_t)x0) * 3, (size_t)par.w * 3);
     }
-    const Imagen *entera = imagen_entera();
-    NotaAnki nota = {en.termino, en.lectura, sig.s ? sig.s : "", oracion, entera, par.rgb ? &par : NULL};
+    const Imagen *entera = NULL;
+    Imagen juego = {0}; /* la captura que dio la fuente de juego: reemplaza a la de la pantalla */
+    if (f && fd.imagen[0]) {
+        uint8_t *rgba = imagen_rgba_leer(fd.imagen, 4096, &juego.w, &juego.h);
+        if (rgba && (juego.rgb = malloc((size_t)juego.w * (size_t)juego.h * 3))) {
+            for (size_t k = 0; k < (size_t)juego.w * (size_t)juego.h; k++) memcpy(juego.rgb + k * 3, rgba + k * 4, 3);
+            entera = &juego;
+        }
+        free(rgba);
+    }
+    if (!entera) entera = imagen_entera();
+    NotaAnki nota = {en.termino, en.lectura, sig.s ? sig.s : "", oracion, entera, par.rgb ? &par : NULL,
+                     f && fd.audio[0] ? fd.audio : NULL};
     char err[512] = "";
     long long id = anki_agregar(&nota, err, sizeof err);
     free(par.rgb);
+    free(juego.rgb);
     free(sig.s);
     if (id > 0) {
         anki_estado[g] = A_AGREGADA;
         anki_msg[0] = 0;
-        fprintf(stderr, "Anki: agregada %s (nota %lld)\n", en.termino, id);
+        fprintf(stderr, "Anki: agregada %s (nota %lld)%s%s\n", en.termino, id, f ? ", línea de " : "", f ? f->id : "");
     } else {
         anki_estado[g] = A_ERROR;
         snprintf(anki_msg, sizeof anki_msg, "%s", err[0] ? err : "falló sin motivo (avisame)");
