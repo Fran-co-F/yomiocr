@@ -236,7 +236,8 @@ Windows 10; falta más uso con juegos de verdad: si algo no anda, abrí un issue
 ## Android
 
 La app de Android (`arm64-v8a`, Android 8+ / API 26+) usa el mismo núcleo en C compilado como
-`libyomiocr.so` junto con `src/android/` y una interfaz mínima en `app/`:
+`libyomiocr.so` junto con `src/android/` y una interfaz mínima en `app/`. Es experimental; la APK está
+en [Releases](https://github.com/Fran-co-F/yomiocr/releases) desde la 0.3.0:
 
 - **captura:** `MediaProjection` en un servicio en primer plano (`foregroundServiceType="mediaProjection"`)
   con `ImageReader` bajo demanda. Las apps protegidas con `FLAG_SECURE` (bancos, algunos reproductores
@@ -251,8 +252,8 @@ La app de Android (`arm64-v8a`, Android 8+ / API 26+) usa el mismo núcleo en C 
 - **diccionarios y modelos:** los modelos de meikiocr se empaquetan en la APK (si fueron bajados con
   `make modelos`); los de «mida + VOCR6» no se empaquetan por su licencia no comercial, pero se pueden
   importar desde la app (al igual que cualquier diccionario `.ydx` generado con `tools/importar.py`).
-  La APK no trae diccionario (hay que importar uno) y lleva las licencias de lo que reparte en
-  `assets/licencias/` (si se arma con `INCLUIR_DIC=1`, trae Jitendex, CC BY-SA 4.0).
+  La APK de Releases trae Jitendex (CC BY-SA 4.0); si la compilás vos, va sin diccionario salvo que
+  uses `INCLUIR_DIC=1`. Las licencias de lo que reparte están en `assets/licencias/`.
 - **HyperOS / MIUI (Xiaomi/POCO/Redmi):** la app ofrece accesos directos para excluirla del ahorro de
   batería y habilitar «ventanas emergentes en segundo plano» e «inicio automático».
 
